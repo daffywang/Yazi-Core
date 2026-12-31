@@ -1,11 +1,12 @@
 import { Core, type Model } from './core.ts'
 import { directEvent, qqEvent } from './qq.ts'
+import type { Lookup } from './online-search.ts'
 import type { Cloud } from './gpt-route.ts'
 import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
 import { Directory, type Kind } from './qq-access.ts'
 
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,gpt?:AskGPT}
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,gpt?:AskGPT,lookup?:Lookup}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -25,12 +26,14 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now,access,gpt}:Options){
+export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup}:Options){
   const directory=access??new Directory(':memory:',app)
   const run=sharedModel(model,clock)
   type Peer={core:Core,active:number,removed:boolean}
   const peers=new Map<number,Peer>()
   let closed=false
+  // OpenClaw model run --local needs exclusive use of the shared profile.
+  let gptTail=Promise.resolve()
 
   function drop(id:number,peer:Peer){
     peers.delete(id)
@@ -78,18 +81,31 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt}:Options
         peers.set(grant.id,peer)
       }
       // Snapshot permission at receipt. A queued message cannot inherit a later grant.
-      const policy=dm&&access&&gpt?access.policy(now):undefined
+      const policy=access&&gpt?access.policy(now):undefined
       let forwarded=false
-      const cloud:Cloud|undefined=policy&&policy.id===grant.id&&gpt&&
+      const reserve=(service:'gpt'|'search')=>{
+        if(!policy||closed||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
+          return '消息已过期或授权已变更，未调用 GPT。'
+        const message=dm?event.id:'group:'+grant.id+':'+event.id
+        if(!directory.reserveGPT(grant.id,policy.version,message,clock(),service))
+          return '已达到使用上限或消息重复，未再次调用'+(service==='gpt'?' GPT。':'搜索。')
+        forwarded=true
+      }
+      const cloud:Cloud|undefined=policy&&gpt&&(dm?policy.id:policy.groupId)===grant.id&&
         stamp>=Math.floor(policy.since/1000)*1000?{
           version:policy.version,mode:policy.mode,
-          ask:async question=>{
-            if(closed||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
-              return {notice:'消息已过期或授权已变更，未调用 GPT。'}
-            if(!directory.reserveGPT(grant.id,policy.version,event.id,clock()))
-              return {notice:'已达到使用上限或消息重复，未再次调用 GPT。'}
-            forwarded=true
-            return {answer:await gpt(question)}
+          lookup:policy.search&&lookup?async input=>{
+            const notice=reserve('search')
+            return notice?{text:notice}:lookup(input)
+          }:undefined,
+          ask:question=>{
+            const job=gptTail.then(async()=>{
+              const notice=reserve('gpt')
+              if(notice) return {notice}
+              return {answer:await gpt(question)}
+            })
+            gptTail=job.then(()=>{},()=>{})
+            return job
           }
         }:undefined
       const reply=async (answer:string)=>{
@@ -101,7 +117,7 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt}:Options
       }
       peer.active++
       try{
-        return await (dm?peer.core.direct(dm,reply,cloud):peer.core.handle(group!,reply))
+        return await (dm?peer.core.direct(dm,reply,cloud):peer.core.handle(group!,reply,cloud))
       }finally{
         peer.active--
         if(peer.removed&&!peer.active) peer.core.close()

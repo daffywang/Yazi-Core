@@ -38,9 +38,14 @@ export class Directory {
         app TEXT NOT NULL,kind TEXT NOT NULL, digest TEXT PRIMARY KEY, expires INTEGER NOT NULL
       );
     `)
-    // An existing prefix-only grant must never silently start forwarding messages.
-    if(!this.db.prepare('PRAGMA table_info(gpt_policy)').all().some(c=>c.name==='mode'))
+    // Upgrades preserve the owner's consent. Group and search stay off until enabled.
+    const columns=this.db.prepare('PRAGMA table_info(gpt_policy)').all().map(c=>c.name)
+    if(!columns.includes('mode'))
       this.db.exec("ALTER TABLE gpt_policy ADD COLUMN mode TEXT NOT NULL DEFAULT 'manual' CHECK(mode IN ('manual','auto'))")
+    if(!columns.includes('group_id'))
+      this.db.exec('ALTER TABLE gpt_policy ADD COLUMN group_id INTEGER REFERENCES grants(id) ON DELETE SET NULL')
+    if(!columns.includes('search'))
+      this.db.exec('ALTER TABLE gpt_policy ADD COLUMN search INTEGER NOT NULL DEFAULT 0')
     this.db.exec('COMMIT')
   }
   close(){this.db.close()}
@@ -64,28 +69,40 @@ export class Directory {
     this.db.prepare('DELETE FROM gpt_policy WHERE app=?').run(this.app)
   }
   setGPTMode(mode:GPTMode,now=Date.now()){
-    // A fresh version invalidates queued requests. The rolling budget is app-wide.
-    const change=this.db.prepare(`INSERT OR REPLACE INTO gpt_policy(app,grant_id,cap,since,mode)
-      SELECT app,grant_id,cap,?,? FROM gpt_policy WHERE app=?`).run(now,mode,this.app)
-    if(!change.changes) throw Error('no gpt policy')
+    this.configure({mode},now)
+  }
+  configure(options:{mode?:GPTMode,group?:number|null,search?:boolean},now=Date.now()){
+    const {mode,group,search}=options
+    if(group!=null&&(!Number.isSafeInteger(group)||group<1)) throw Error('gpt group')
+    // Replace in one statement so a queued message can never inherit changed access.
+    const change=this.db.prepare(`INSERT OR REPLACE INTO gpt_policy(app,grant_id,cap,since,mode,group_id,search)
+      SELECT app,grant_id,cap,?,coalesce(?,mode),CASE WHEN ? THEN ? ELSE group_id END,coalesce(?,search)
+      FROM gpt_policy WHERE app=? AND (? IS NULL OR EXISTS
+        (SELECT 1 FROM grants WHERE app=? AND id=? AND kind='group'))`)
+      .run(now,mode??null,Number(group!==undefined),group??null,search===undefined?null:Number(search),
+        this.app,group??null,this.app,group??null)
+    if(!change.changes) throw Error(this.policy()?'gpt group':'no gpt policy')
   }
   policy(now=Date.now()){
-    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,mode,
-      (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS used
-      FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,this.app) as
-      {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number}|undefined
+    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,mode,group_id AS groupId,search,
+      (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS used,
+      (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS searches
+      FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,hash(this.app,'search'),now-86400000,this.app) as
+      {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number}|undefined
   }
-  // Check the current grant, version, replay key and rolling budget in a single write.
-  reserveGPT(id:number,version:number,message:string,now:number){
+  // One shared rolling model limit and a separate search limit of the same size.
+  reserveGPT(id:number,version:number,message:string,now:number,service:'gpt'|'search'='gpt'){
     const cutoff=now-86400000
-    this.db.prepare('DELETE FROM gpt_calls WHERE app=? AND at<=?').run(this.app,cutoff)
+    const bucket=service==='gpt'?this.app:hash(this.app,'search')
+    this.db.prepare('DELETE FROM gpt_calls WHERE app=? AND at<=?').run(bucket,cutoff)
     return !!this.db.prepare(`INSERT OR IGNORE INTO gpt_calls(app,digest,at)
-      SELECT app,?,? FROM gpt_policy WHERE app=? AND grant_id=? AND version=?
+      SELECT ?,?,? FROM gpt_policy WHERE app=? AND (grant_id=? OR group_id=?) AND version=?
+      AND (?='gpt' OR search=1)
       AND cap>(SELECT count(*) FROM gpt_calls WHERE app=? AND at>?)`)
-      .run(hash(this.app,'gpt',message),now,this.app,id,version,this.app,cutoff).changes
+      .run(bucket,hash(this.app,service,message),now,this.app,id,id,version,service,bucket,cutoff).changes
   }
   clear(){
-    this.db.prepare('DELETE FROM gpt_calls WHERE app=?').run(this.app)
+    this.db.prepare('DELETE FROM gpt_calls WHERE app IN (?,?)').run(this.app,hash(this.app,'search'))
     this.db.prepare('DELETE FROM invites WHERE app=?').run(this.app)
     this.db.prepare('DELETE FROM grants WHERE app=?').run(this.app)
   }

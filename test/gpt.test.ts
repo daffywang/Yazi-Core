@@ -4,6 +4,7 @@ import { mkdtempSync,rmSync,writeFileSync,readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { Lookup } from '../src/online-search.ts'
 import { combined } from '../src/qq-combined.ts'
 import { Directory } from '../src/qq-access.ts'
 import { openClawGPT, gptText, type AskGPT } from '../src/openclaw-gpt.ts'
@@ -14,14 +15,14 @@ function workspace(t:any){
   return dir
 }
 
-function fixture(t:any,invoke?:AskGPT){
+function fixture(t:any,invoke?:AskGPT,lookup?:Lookup){
   const file=join(workspace(t),'test.sqlite')
   const admin=new Directory(file,'bot')
   const db=new Directory(file,'bot')
   let n=0
   const now=Date.now()
   const called:string[]=[],local:any[]=[],sent:any[]=[]
-  const hub=combined({app:'bot',access:db,clock:()=>now,path:':memory:',
+  const hub=combined({app:'bot',access:db,lookup,clock:()=>now,path:':memory:',
     model:async input=>{local.push(input);return '本地'},
     gpt:async question=>{called.push(question);return invoke?invoke(question):'你好'},
     send:async (target,answer)=>{sent.push({...target,answer})}})
@@ -48,7 +49,7 @@ test('GPT requires explicit opt-in, one DM grant and an explicit prefix, without
   assert.deepEqual(local[0].facts,['蓝色'])
   await post('owner','问GPT 只发这个',false,'request')
   assert.equal(await post('owner','问GPT 只发这个',false,'request'),'duplicate')
-  assert.deepEqual(sent.at(-1),{scope:'c2c',targetId:'owner',msgId:'request',answer:'【GPT】你好'})
+  assert.deepEqual(sent.at(-1),{scope:'c2c',targetId:'owner',msgId:'request',answer:'你好'})
   await post('visitor','/gpt 别人')
   await post('owner','GPT：群里',true)
   assert.equal(await post('unknown','问GPT 未绑定'),'ignored')
@@ -153,8 +154,8 @@ console.log(JSON.stringify(${JSON.stringify(ok)}))
   await assert.rejects(openClawGPT(join(dir,'missing'))('test'),/GPT unavailable/)
 })
 
-function automatic(t:any,invoke?:AskGPT,cap=20){
-  const f=fixture(t,invoke)
+function automatic(t:any,invoke?:AskGPT,cap=20,lookup?:Lookup){
+  const f=fixture(t,invoke,lookup)
   f.admin.enableGPT(1,cap,f.now)
   f.admin.setGPTMode('auto',f.now)
   return f
@@ -165,7 +166,7 @@ test('auto routes normal questions and requests, keeps small talk local and perm
   await post('owner','你好')
   await post('owner','1+1 等于多少？')
   await post('owner','你是一只什么样的鸭子？')
-  assert.equal(sent.at(-1).answer,'【GPT】你好')
+  assert.equal(sent.at(-1).answer,'你好')
   await post('owner','帮我做一份周末行程')
   await post('owner','【问GPT】 你好')
   assert.deepEqual(called,['你是一只什么样的鸭子？','帮我做一份周末行程','你好'])
@@ -371,4 +372,116 @@ test('a pronoun inside ordinary conversation does not by itself initiate a GPT r
   await post('owner','我很喜欢它')
   assert.deepEqual(called,['请介绍这部电影'])
   assert.equal(local[0].question,'我很喜欢它')
+})
+
+test('one model serves only the authorized group and owner without a visible model label',async t=>{
+  const {admin,now,called,post,sent}=automatic(t,async()=> '【gPt】Nie～在呀！')
+  assert.throws(()=>admin.configure({group:2},now),/gpt group/)
+  await post('visitor','请分析旧主题',true)
+  assert.equal(sent.at(-1).answer,'本地')
+  admin.configure({group:3},now)
+  await post('owner','帮我分析红苹果')
+  await post('owner','帮我分析蓝莓',true)
+  await post('visitor','帮我分析橘子',true)
+  await post('owner','那它适合什么时候吃？',true)
+  await post('visitor','它的产地是哪里？',true)
+  await post('visitor','帮我分析香蕉')
+  assert.equal(sent.at(-1).answer,'本地')
+  assert.equal(called.length,5)
+  assert.equal(admin.policy(now)?.used,5)
+  assert.match(called[3],/蓝莓/)
+  assert.doesNotMatch(called[3],/红苹果|橘子/)
+  assert.match(called[4],/橘子/)
+  assert.doesNotMatch(called[4],/红苹果|蓝莓/)
+  for(const row of sent.slice(1,6)) assert.equal(row.answer,'Nie～在呀！')
+  assert.equal(sent[4].targetId,'room')
+  admin.configure({group:null},now)
+  await post('owner','继续详细分析',true)
+  assert.equal(sent.at(-1).answer,'本地')
+  assert.equal(admin.policy(now)?.id,1)
+})
+
+test('group and search settings survive restart, revocation or reauthorization cannot grant another room',t=>{
+  const {admin,file,now}=automatic(t)
+  admin.configure({group:3,search:true},now)
+  const other=new Directory(file,'bot')
+  t.after(()=>other.close())
+  assert.equal(other.policy(now)?.groupId,3)
+  assert.equal(other.policy(now)?.search,1)
+  assert.equal(admin.revoke(3),true)
+  assert.equal(other.policy(now)?.groupId,null)
+  assert.equal(admin.redeem('group','other',admin.issue('group',now),now),true)
+  assert.equal(other.reserveGPT(4,other.policy(now)!.version,'test',now),false)
+  admin.configure({group:4},now)
+  admin.enableGPT(2,10,now)
+  assert.equal(other.policy(now)?.groupId,null)
+  assert.equal(other.policy(now)?.search,0)
+})
+
+test('search is opt-in and redacts local context, binding ids and credentials from providers',async t=>{
+  const inputs:any[]=[]
+  const {admin,post,now,sent,called}=automatic(t,async()=> '文档在这里 [1] https://made-up.invalid/',20,async req=>{
+    inputs.push(req)
+    return {sources:[{title:'公开资料',url:'https://example.org/docs',excerpt:'测试内容'}]}
+  })
+  await post('owner','查一下消息')
+  assert.equal(inputs.length,0)
+  admin.configure({group:3,search:true},now)
+  await post('owner','记住：红苹果')
+  await post('owner','本地：查一下苹果')
+  await post('owner','查一下验证码')
+  await post('owner','帮我查一下公开资料')
+  assert.match(sent.at(-1).answer,/https:\/\/example.org\/docs/)
+  assert.doesNotMatch(sent.at(-1).answer,/made-up|【GPT】/)
+  assert.match(called.at(-1)!,/测试内容/)
+  await post('visitor','帮我查一下公开资料')
+  await post('visitor','查一下公开资料',true)
+  assert.equal(inputs.length,2)
+  assert.notEqual(inputs[0].session,inputs[1].session)
+  assert.doesNotMatch(JSON.stringify(inputs),/红苹果|owner|visitor|room|验证码/)
+  assert.equal(admin.policy(now)?.searches,2)
+})
+
+test('group and owner share a search cap. Flight clarification and live quotes do not call GPT',async t=>{
+  const requests:any[]=[]
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-31T20:00:00Z')})
+  const {admin,post,sent,now,called}=automatic(t,undefined,1,async req=>{
+    requests.push(req)
+    return {text:'测试报价'}
+  })
+  admin.configure({group:3,search:true},now)
+  await post('owner','直接帮我查一下sfo到pvg的实时机票价格。')
+  assert.match(sent.at(-1).answer,/哪天出发/)
+  assert.equal(requests.length,0)
+  await post('owner','2027 年 1 月 15 日、单程、1 名成人、经济舱')
+  assert.equal(sent.at(-1).answer,'测试报价')
+  assert.deepEqual(requests[0],{kind:'flight',trip:{route:'SFO → PVG',depart:'2027-01-15',adults:1,cabin:'M',round:false,direct:false}})
+  await post('guest','查一下最新天气',true)
+  assert.match(sent.at(-1).answer,/上限/)
+  assert.equal(requests.length,1)
+  assert.equal(called.length,0)
+  assert.equal(admin.policy(now)?.searches,1)
+  assert.equal(admin.policy(now)?.used,0)
+})
+
+test('search outage never produces a model-invented fare and in-flight revocation suppresses search output',async t=>{
+  const gate=Promise.withResolvers<void>()
+  const started=Promise.withResolvers<void>()
+  const {admin,post,now,called,sent}=automatic(t,undefined,10,async req=>{
+    if(req.kind==='flight') throw Error('hidden detail')
+    started.resolve()
+    await gate.promise
+    return {sources:[{title:'late',excerpt:'late',url:'https://example.org/'}]}
+  })
+  admin.configure({group:3,search:true},now)
+  await post('owner','查一下 SFO 到 PVG 明天单程的机票')
+  assert.match(sent.at(-1).answer,/未取得可核实的票价/)
+  assert.doesNotMatch(sent.at(-1).answer,/hidden/)
+  const late=post('guest','帮我查一下新闻',true)
+  await started.promise
+  admin.configure({search:false},now)
+  gate.resolve()
+  assert.equal(await late,'unknown')
+  assert.equal(sent.length,1)
+  assert.equal(called.length,0)
 })

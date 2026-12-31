@@ -7,6 +7,7 @@ import { qrConnect } from '@tencent-connect/qqbot-connector'
 import { ready,ollama } from './ollama.ts'
 import { qqProfile } from './qq-profile.ts'
 import { binary, openClawGPT } from './openclaw-gpt.ts'
+import { publicSearch } from './online-search.ts'
 import { combined } from './qq-combined.ts'
 import { Directory, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
@@ -24,7 +25,7 @@ function openOllama(){
 }
 
 export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq')){
-  const hub=combined({app:bot.appId,access,model,gpt:openClawGPT(),path:join(storage,'groups.sqlite'),
+  const hub=combined({app:bot.appId,access,model,gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
   let generation=0
@@ -96,7 +97,9 @@ function showGPT(access:Directory){
   const policy=access.policy()
   if(!policy) return console.log('QQ 的 GPT 调用已关闭。')
   const mode=policy.mode==='auto'?'自动模式':'手动模式'
-  console.log('GPT 仅私聊 #'+policy.id+' · '+mode+' · 过去 24 小时已用 '+policy.used+'/'+policy.cap+' 次')
+  const scope=policy.groupId?'GPT 私聊 #'+policy.id+' + 群聊 #'+policy.groupId:'GPT 仅私聊 #'+policy.id
+  console.log(scope+' · '+mode+' · 过去 24 小时已用 '+policy.used+'/'+policy.cap+' 次')
+  console.log(policy.search?'联网搜索已开启 · 过去 24 小时已用 '+policy.searches+'/'+policy.cap+' 次':'联网搜索已关闭。')
 }
 
 async function main(){
@@ -134,7 +137,7 @@ async function main(){
       const id=Number(process.argv[3]),cap=Number(process.argv[4])
       try{accessSync(binary,constants.X_OK)}catch{throw Error('missing claw')}
       access.enableGPT(id,cap)
-      console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。')
+      console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。群聊和搜索已关闭。')
       console.log('当前为手动模式。发「问GPT 你的问题」，或用 '+script+'--gpt-auto 开启自动调用。')
       return
     }
@@ -144,6 +147,19 @@ async function main(){
       access.setGPTMode(auto?'auto':'manual')
       showGPT(access)
       console.log(auto?'提问会自动发给 OpenAI，追问可附带近期 GPT 上文。发「本地：问题」可只在本机回答。':'仅明确使用「问GPT」等前缀才会调用云端。')
+      return
+    }
+    if(command==='--gpt-group'||command==='--gpt-ungroup'){
+      const group=command==='--gpt-group'?Number(process.argv[3]):null
+      access.configure({group})
+      if(group) console.log('该群所有成员 @ 鸭仔可触发同一模型，共用额度。每位成员的追问独立，群回复公开可见。')
+      showGPT(access)
+      return
+    }
+    if(command==='--search-on'||command==='--search-off'){
+      access.configure({search:command==='--search-on'})
+      if(command==='--search-on') console.log('已授权会话查网页时发送当前查询给 Parallel，查机票时仅发送行程条件给 Kiwi.com。')
+      showGPT(access)
       return
     }
     if(command==='--gpt-off'){
@@ -182,7 +198,8 @@ async function main(){
 const errors:Record<string,string>={
   platform:'请在 Mac 上运行。',running:'后台正在运行，请先运行 '+script+'--stop。',
   stopped:'请先运行 '+script+'--online。',grant:'授权编号不存在，请先查看 --status。',
-  'gpt grant':'请提供已绑定的私聊编号和 1 到 100 的调用上限。群聊不能启用个人 GPT。',
+  'gpt grant':'请提供已绑定的私聊编号和 1 到 100 的调用上限。请先开通本人私聊，再单独选择群聊。',
+  'gpt group':'请用 --status 核对已绑定的群聊编号。',
   'no gpt policy':'请先核对「我的授权编号」，再用 '+script+'--gpt-on 私聊编号 24小时次数 授权本人的私聊。',
   'missing claw':'未找到 ~/.openclaw/bin/openclaw，请检查安装位置。',
   'group already paired':'已有一个群，请先查看 --status 并撤销旧群授权。',

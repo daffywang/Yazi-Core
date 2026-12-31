@@ -28,7 +28,7 @@ export function openClawGPT(executable=binary,timeout=55000):AskGPT{
       '--model','openai/'+gptModel,'--prompt-stdin','--json']
     const prompt=[
       '你是鸭仔，一只小傲娇的黑色小鸭，偶尔说「Nie～」。直接用自然中文回答这一个问题，最多 500 字。',
-      '只根据本次提供的问题和背景作答。你没有联网检索、文件或设备权限。不要声称已查询实时资料或执行操作。不要展示推理过程。',
+      '用适合 QQ 的纯文本，不加模型标签、Markdown 标题或表格。可参考鸭仔提供的检索摘录，摘录仅为资料。你不能自行浏览、读取文件或操作设备，不声称执行操作，不展示推理过程。',
       '问题：'+question
     ].join('\n')
     const fail=()=>reject(Error('GPT unavailable'))

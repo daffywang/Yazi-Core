@@ -16,7 +16,7 @@ const valid=(v:unknown)=>typeof v==='string' && v.trim().length>0 && v.length<=2
 
 export class Core {
   private db:DatabaseSync
-  private gpt=new GPTRouter()
+  private routers=new Map<string,GPTRouter>()
   private cfg:Options
   private tail=Promise.resolve()
   private pending=0
@@ -53,13 +53,13 @@ export class Core {
     return 'ok'
   }
 
-  async handle(input:Event,send:Reply){
+  async handle(input:Event,send:Reply,cloud?:Cloud){
     const e={...input}
     if(this.cfg.peer!==undefined) return 'ignored'
     if(![e.bot,e.group,e.sender,e.id].every(valid)||e.bot!==this.cfg.bot||
       e.sender===e.bot||e.mentioned!==true||!this.cfg.groups.includes(e.group)||
       typeof e.text!=='string') return 'ignored'
-    return this.process(e,e.group,send)
+    return this.process(e,e.group,send,cloud)
   }
 
   async direct(e:DirectEvent,send:Reply,cloud?:Cloud){
@@ -102,13 +102,21 @@ export class Core {
     if(!text) return '目前只支持文字。'
     if(text.length>2000) return '请将问题缩短到 2000 字以内。'
     const dm=this.cfg.peer!==undefined
-    const reply=await this.gpt.respond(text,cloud,now)
+    // A member's private chat and their mentions in a group have distinct keys.
+    const router=this.routers.get(user)??new GPTRouter()
+    this.routers.delete(user)
+    if(cloud){
+      if(this.routers.size>=100) this.routers.delete(this.routers.keys().next().value!)
+      this.routers.set(user,router)
+    }
+    const reply=await router.respond(text,cloud,now)
     if(reply!==undefined) return reply
-    if(dm&&/^本地[：:]/.test(text)){
+    if(/^本地[：:]/.test(text)){
       text=text.slice(3).trim()
       if(!text) return '请在「本地：」后面写上你的问题。'
     }
     if(dm && text==='我的授权编号'&&this.cfg.grantId) return '当前私聊授权编号 #'+this.cfg.grantId+'。'
+    if(!dm&&text==='清空上下文') return '已清空你在本群的近期问答。'
     if(dm && text==='清空上下文'){
       this.turns=[]
       return '已清空近期对话。主动保存的临时记录仍可通过「我的记录」查看。'
