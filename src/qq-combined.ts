@@ -1,11 +1,9 @@
-import { randomBytes } from 'node:crypto'
-import type { Model } from './core.ts'
+import { Core, type Model } from './core.ts'
 import { directEvent, qqEvent } from './qq.ts'
-import { session, type Session } from './qq-session.ts'
+import type { Session } from './qq-session.ts'
+import { Directory, type Kind } from './qq-access.ts'
 
-type Kind='dm'|'group'
-type Binding=ReturnType<typeof session>
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'>
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -25,35 +23,32 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now}:Options){
+export function combined({app,model,path,send,clock=Date.now,access}:Options){
+  const directory=access??new Directory(':memory:',app)
   const run=sharedModel(model,clock)
-  const peers=new Map<string,Binding>()
-  const invitations=new Map<string,{kind:Kind,until:number}>()
-  let room:string|undefined
+  type Peer={core:Core,active:number,removed:boolean}
+  const peers=new Map<number,Peer>()
   let closed=false
 
-  function expire(){
-    const now=clock()
-    for(const [code,ticket] of invitations) if(now>=ticket.until) invitations.delete(code)
+  function drop(id:number,peer:Peer){
+    peers.delete(id)
+    peer.removed=true
+    if(!peer.active) peer.core.close()
+  }
+  function prune(){
+    const valid=new Set(directory.list().map(g=>g.id))
+    for(const [id,peer] of peers) if(!valid.has(id)) drop(id,peer)
   }
 
   return {
     issue(kind:Kind){
       if(closed) throw Error('closed')
-      expire()
-      if(kind==='group'){
-        if(room) throw Error('group already paired')
-        for(const [code,ticket] of invitations) if(ticket.kind==='group') invitations.delete(code)
-      }
-      const code=(kind==='dm'?'D-':'G-')+randomBytes(6).toString('hex')
-      invitations.set(code,{kind,until:clock()+600000})
-      return code
+      return directory.issue(kind,clock())
     },
     close(){
       closed=true
-      invitations.clear()
-      for(const peer of peers.values()) peer.close()
-      peers.clear()
+      for(const [id,peer] of peers) drop(id,peer)
+      if(!access) directory.close()
     },
     async receive(eventType:string,data:any){
       if(closed) return 'ignored'
@@ -61,39 +56,36 @@ export function combined({app,model,path,send,clock=Date.now}:Options){
       const group=qqEvent(app,{t:eventType,d:data})
       const event=dm??group
       const id=dm?.sender??group?.group
-      if(!id||!event||event.sender===app) return 'ignored'
+      if(!id||!event||event.sender===app||id.length>256||event.id.length>256) return 'ignored'
       const kind=dm?'dm':'group'
-      const key=kind+':'+id
-      const current=peers.get(key)
       const text=event.text.trim()
-      if(current){
-        if(/^绑定(?:\s|$)/.test(text)||/[DG]-[0-9a-f]{12}/i.test(text)) return 'ignored'
-        return current.receive(eventType,data)
-      }
-      if(group&&room) return 'ignored'
-      const code=/^绑定\s+([DG]-[0-9a-f]{12})$/.exec(text)?.[1]
-      if(!code) return 'ignored'
-      expire()
-      const ticket=invitations.get(code)
       const stamp=Date.parse(data.timestamp)
-      if(ticket?.kind!==kind||!Number.isFinite(stamp)||stamp>clock()+30000||clock()-stamp>90000) return 'ignored'
-
-      // Reserve before the first await so two senders cannot redeem one invite.
-      invitations.delete(code)
-      const peer=session({mode:kind,rememberTurns:kind==='dm',app,model:run,path,send,clock,code})
-      peers.set(key,peer)
-      if(group) room=key
-      let paired=false
+      const now=clock()
+      if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>90000) return 'ignored'
+      if(access) prune()
+      const grant=directory.lookup(kind,id)
+      if(!grant){
+        const code=/^绑定\s+([DG]-[0-9a-f]{12})$/.exec(text)?.[1]
+        return code && directory.redeem(kind,id,code,now)?'paired':'ignored'
+      }
+      if(stamp<Math.floor(grant.created/1000)*1000||/^绑定(?:\s|$)/.test(text)||/[DG]-[0-9a-f]{12}/i.test(text)) return 'ignored'
+      let peer=peers.get(grant.id)
+      if(!peer){
+        const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,groups:group?[id]:[],rememberTurns:!!dm,model:run})
+        peer={core,active:0,removed:false}
+        peers.set(grant.id,peer)
+      }
+      const reply=async (answer:string)=>{
+        if(closed||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id)
+          throw Error('expired reply')
+        await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
+      }
+      peer.active++
       try{
-        const result=await peer.receive(eventType,{...data,content:'绑定 '+code})
-        paired=result==='paired'
-        return result
+        return await (dm?peer.core.direct(dm,reply):peer.core.handle(group!,reply))
       }finally{
-        if(!paired){
-          peers.delete(key)
-          if(room===key) room=undefined
-          peer.close()
-        }
+        peer.active--
+        if(peer.removed&&!peer.active) peer.core.close()
       }
     }
   }

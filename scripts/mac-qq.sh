@@ -1,13 +1,39 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --dm && "${1:-}" != --both ) ]]; then
-  echo '用法：bash scripts/mac-qq.sh [--dm|--both]'; exit 2
-fi
-if [[ "${1:-}" == --dm ]]; then echo '本次仅启用单人私聊测试，不接收群聊。'; fi
-if [[ "${1:-}" == --both ]]; then echo '本次支持一个群和多个独立私聊。'; fi
+action=${1:-}
+usage() {
+  echo '用法：bash scripts/mac-qq.sh [--dm|--both|--online|--status|--stop|--invite-dm|--invite-group|--revoke 编号|--relink|--forget]'
+  exit 2
+}
+case "$action" in
+  --revoke) [[ $# -eq 2 && "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
+  ''|--dm|--both|--online|--status|--stop|--invite-dm|--invite-group|--relink|--forget) [[ $# -le 1 ]] || usage ;;
+  *) usage ;;
+esac
 cd "$(dirname "$0")/.."
 if [[ $(uname -s) != Darwin ]]; then echo '请在 MacBook Pro 的终端中运行。'; exit 1; fi
+label=com.daffywang.yazi.qq
+target="gui/$(id -u)/$label"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+loaded() { /bin/launchctl print "$target" >/dev/null 2>&1; }
+if [[ "$action" == --stop ]]; then
+  if loaded; then
+    /bin/launchctl bootout "$target" || { echo '停止失败，请检查登录会话。'; exit 1; }
+  fi
+  rm -f -- "$plist"
+  echo '已关闭后台服务和登录自启。保留授权和配对。'
+  exit 0
+fi
+if loaded; then
+  case "$action" in
+    --online) set -- --status; action=--status ;;
+    --status|--invite-dm|--invite-group|--revoke) ;;
+    *) echo '鸭仔后台已运行。请先用 bash scripts/mac-qq.sh --stop 停止。'; exit 1 ;;
+  esac
+fi
+if [[ "$action" == --dm ]]; then echo '本次仅启用单人私聊测试，不接收群聊。'; fi
+if [[ "$action" == --both ]]; then echo '本次临时支持一个群和多个独立私聊。'; fi
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Applications/Ollama.app/Contents/Resources"
 
 # Keep an existing version manager's selection if it already works.
@@ -55,6 +81,9 @@ if ! node_ready; then
   export PATH="$base/$name/bin:$PATH"
 fi
 echo "已就绪 · Node.js $(node -v) · npm $(npm -v)"
+case "$action" in
+  --status|--invite-dm|--invite-group|--revoke|--forget) exec node src/qq-online.ts "$@" ;;
+esac
 if ! command -v ollama >/dev/null; then
   echo '请安装并打开 Ollama，完成首次设置，再重新启动脚本。'
   open https://ollama.com/download/mac
@@ -79,5 +108,8 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run doctor -- --qq
 node src/warmup.ts
+if [[ "$action" == --online || "$action" == --relink ]]; then
+  exec node src/qq-online.ts "$@"
+fi
 echo '请保持窗口打开，按 Ctrl+C 停止。'
 exec caffeinate -i node src/qq-live.ts "$@"

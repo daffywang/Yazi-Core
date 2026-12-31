@@ -13,6 +13,7 @@
     "doctor": "node --env-file-if-exists=.env src/chat.ts --doctor"
   },
   "dependencies": {
+    "@napi-rs/keyring": "2.1.3",
     "@tencent-connect/qqbot-connector": "1.2.0",
     "@tencent-connect/qqbot-nodejs": "1.1.0"
   }

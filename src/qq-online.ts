@@ -1,0 +1,168 @@
+import { execFileSync, spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { QQBot } from '@tencent-connect/qqbot-nodejs'
+import { qrConnect } from '@tencent-connect/qqbot-connector'
+import { ready,ollama } from './ollama.ts'
+import { qqProfile } from './qq-profile.ts'
+import { combined } from './qq-combined.ts'
+import { Directory, type Kind } from './qq-access.ts'
+import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
+
+const command=process.argv[2]
+const worker=command==='--worker'
+const root=join(import.meta.dirname,'..')
+const script='bash scripts/mac-qq.sh '
+const db=join(storage,'access.sqlite')
+const modelReady=()=>ready(qqProfile.model).catch(()=>false)
+
+// The graphical app may not be running yet at login. Never download a model here.
+function openOllama(){
+  try{execFileSync('/usr/bin/open',['-g','-a','Ollama'],{stdio:'ignore',timeout:5000})}catch{}
+}
+
+export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq')){
+  const hub=combined({app:bot.appId,access,model,path:join(storage,'groups.sqlite'),
+    send:(to,answer)=>bot.sendText(to,answer)})
+  let state:'online'|'connecting'|'offline'='connecting'
+  let generation=0
+  function set(next:typeof state){
+    generation++
+    state=next
+    update(next)
+  }
+  const stop=()=>bot.stop()
+  process.once('SIGTERM',stop)
+  process.once('SIGINT',stop)
+  bot.on('ready',()=>set('online'))
+  bot.on('resumed',()=>set('online'))
+  bot.on('disconnected',e=>set(e.willReconnect?'connecting':'offline'))
+  bot.on('message',async (_ctx,msg)=>{
+    const result=await hub.receive(msg.rawEventType,msg.raw)
+    if(result==='paired'&&msg.replyTarget?.msgId){
+      const direct=msg.rawEventType==='C2C_MESSAGE_CREATE'
+      await bot.sendText(msg.replyTarget,direct?'Nie～私聊已绑定，以后直接找我就好！':'Nie～群聊已绑定，以后直接 @ 我就好！')
+    }
+  })
+  let lastOpen=0
+  const timer=setInterval(async()=>{
+    const version=generation
+    const available=await modelReady()
+    if(version!==generation) return
+    if(!available&&Date.now()-lastOpen>=60000){
+      lastOpen=Date.now()
+      openOllama()
+    }
+    update(state==='online'&&!available?'model':state)
+  },20000)
+  timer.unref()
+  try{
+    set('connecting')
+    await bot.start()
+  }finally{
+    clearInterval(timer)
+    process.off('SIGTERM',stop)
+    process.off('SIGINT',stop)
+    hub.close()
+    set('offline')
+  }
+}
+
+async function run(creds:{appId:string,appSecret:string},access:Directory){
+  if(!await modelReady()){
+    report('model')
+    openOllama()
+    for(let i=0;i<15&&!await modelReady();i++) await sleep(1000)
+    if(!await modelReady()) throw Error('model')
+  }
+  // The assertion is effective on AC power only and ends with this worker.
+  const power=spawn('/usr/bin/caffeinate',['-s','-w',String(process.pid)],{stdio:'ignore'})
+  power.on('error',()=>{})
+  power.unref()
+  const bot=new QQBot({...creds,markdownSupport:false})
+  try{await serve(bot,access,report)}catch{throw Error('offline')}
+}
+
+function invite(access:Directory,kind:Kind){
+  const code=access.issue(kind)
+  console.log(kind==='dm'?'10 分钟内在自己的 QQ 私聊发送下一行，切勿发到群里。':
+    '10 分钟内在目标群通过 QQ 菜单 @鸭仔，空格后输入下一行。')
+  console.log('绑定 '+code)
+}
+
+async function main(){
+  if(process.platform!=='darwin') throw Error('platform')
+  process.umask(0o077)
+  prepare()
+  if(worker) report('starting')
+  const setup=command==='--online'||command==='--relink'
+  const running=!worker&&loaded()
+  if(running&&(command==='--forget'||command==='--relink')) throw Error('running')
+  if(command==='--status'||(setup&&running))
+    console.log(running?'后台已加载 · '+states[readState()]:'后台未运行。')
+  if(!running&&command?.startsWith('--invite-')) throw Error('stopped')
+  const {Entry}=await import('@napi-rs/keyring').catch(()=>{throw Error('module')})
+  const store=new Entry(label,'qq-bot')
+  const scan=async()=>{
+    console.log('请用手机 QQ 扫码，只选自己的鸭仔。机器人凭据将存入本机登录钥匙串，请勿分享截图。')
+    return qrConnect().catch(()=>{throw Error('selection')})
+  }
+  const {creds,first}=await credentials(store,setup&&!running?scan:undefined,command==='--relink')
+    .catch(e=>{
+      if(['selection','unlinked','wrong bot'].includes(e.message)) throw e
+      throw Error('keychain')
+    })
+  const access=new Directory(db,creds.appId)
+  try{
+    if(worker) return await run(creds,access)
+    if(command==='--forget'){
+      access.clear()
+      store.deleteCredential()
+      console.log('已清除本机 QQ 授权、配对和未用邀请码。群约定仍保留。')
+      return
+    }
+    if(command==='--revoke'){
+      const id=Number(process.argv[3])
+      if(!Number.isSafeInteger(id)||id<=0||!access.revoke(id)) throw Error('grant')
+      console.log('已撤销授权 #'+id+'。')
+      return
+    }
+    if(command==='--invite-dm'||command==='--invite-group'){
+      invite(access,command==='--invite-dm'?'dm':'group')
+      return
+    }
+    if(setup&&!running){
+      install(root,qqProfile.model)
+      console.log('已启用登录后自动运行。正在等待 QQ 连接…')
+      for(let i=0;i<30&&readState()!=='online';i++) await sleep(500)
+      console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
+    }
+    const grants=access.list()
+    for(const g of grants) console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
+    if(first){
+      if(!grants.some(g=>g.kind==='dm')) invite(access,'dm')
+      if(!grants.some(g=>g.kind==='group')) invite(access,'group')
+    }else if(!grants.length){
+      console.log('尚无配对。使用 '+script+'--invite-dm 或 --invite-group 生成一次性配对码。')
+    }else console.log('以上配对无需重新绑定。')
+  }finally{access.close()}
+}
+
+const errors:Record<string,string>={
+  platform:'请在 Mac 上运行。',running:'后台正在运行，请先运行 '+script+'--stop。',
+  stopped:'请先运行 '+script+'--online。',grant:'授权编号不存在，请先查看 --status。',
+  'group already paired':'已有一个群，请先查看 --status 并撤销旧群授权。',
+  selection:'扫码未完成，请检查网络并只选择自己的一个机器人。',
+  'wrong bot':'机器人与原授权不同，已取消。',unlinked:'本机尚未保存 QQ 凭据。请运行 '+script+'--online。',
+  module:'无法加载钥匙串组件，请检查 npm 依赖和 Mac 架构。',
+  keychain:'请解锁或允许访问登录钥匙串。未使用明文文件保存凭据。',
+  install:'后台注册失败，请检查系统设置中的登录项和后台权限。'
+}
+
+if(import.meta.main??(process.argv[1]&&realpathSync(process.argv[1])===import.meta.filename)) main().catch(e=>{
+  if(worker){
+    try{report(['model','offline','keychain'].includes(e.message)?e.message:'error')}catch{}
+  }else console.error(errors[e.message]??'操作失败，请检查运行环境及本地数据目录权限。')
+  process.exitCode=1
+})
