@@ -7,9 +7,9 @@ const profiles = {
 
 // Physical memory is stable across the launcher's separate Node processes.
 export function selectQQProfile(bytes:number, override?:string) {
-  if(override && override!=='qwen3:4b' && override!=='qwen3:8b')
+  if(override==='qwen3:4b'||override==='qwen3:8b') return profiles[override]
+  if(override)
     throw Error('YAZI_QQ_MODEL 仅支持 qwen3:4b 或 qwen3:8b')
-  if(override) return profiles[override]
   return profiles[bytes<=8*1024**3 ? 'qwen3:4b' : 'qwen3:8b']
 }
 export const qqProfile=selectQQProfile(totalmem(),process.env.YAZI_QQ_MODEL)

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { isIP } from 'node:net'
 import type { Flight } from './flight.ts'
 import { formatFlights, kiwiArgs } from './flight.ts'
@@ -5,38 +6,57 @@ import { formatFlights, kiwiArgs } from './flight.ts'
 export type SearchRequest={kind:'flight',trip:Flight}|{kind:'web',query:string,session:string}
 export type Source={title:string,url:string,excerpt:string}
 export type SearchResult={text:string}|{sources:Source[]}
-export type Lookup=(input:SearchRequest)=>Promise<SearchResult>
+export type Lookup=(input:SearchRequest,stillAllowed?:()=>boolean)=>Promise<SearchResult>
 
 // Stateless, read-only MCP calls. Neither model output nor QQ can select a host,
 // a tool, a redirect, or a URL for this computer to open.
 const endpoints={flight:'https://mcp.kiwi.com',web:'https://search.parallel.ai/mcp'}
-async function call(kind:SearchRequest['kind'],args:object,request:typeof fetch){
+class TemporaryError extends Error {}
+function packet(frame:string){
+  const msg=JSON.parse(frame)
+  if(msg.id!==1) return
+  const data=msg.result
+  if(msg.error||!data||data.isError) throw Error('search failed')
+  const result=data.structuredContent??JSON.parse(data.content?.[0]?.text)
+  if(result?.error==='Something went wrong.') throw new TemporaryError('temporary outage')
+  if(result?.error||!result) throw Error('missing result')
+  return result
+}
+
+async function call(kind:SearchRequest['kind'],args:object,request:typeof fetch,signal=AbortSignal.timeout(25000)){
   const body=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{
     name:kind==='flight'?'search-flight':'web_search',arguments:args
   }})
-  const response=await request(endpoints[kind],{method:'POST',redirect:'error',
-    signal:AbortSignal.timeout(25000),headers:{'Content-Type':'application/json',
-      Accept:'application/json, text/event-stream'},body})
+  const response=await request(endpoints[kind],{method:'POST',redirect:'error',signal,
+    headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body})
+  if([500,502,503,504].includes(response.status)){
+    await response.body?.cancel()
+    throw new TemporaryError('temporary outage')
+  }
   if(!response.ok||!response.body) throw Error('search unavailable')
-  const chunks:Uint8Array[]=[]
-  let bytes=0
+  let bytes=0,raw=''
+  const decoder=new TextDecoder()
   for await(const chunk of response.body){
     bytes+=chunk.byteLength
     if(bytes>2_000_000) throw Error('oversize response')
-    chunks.push(chunk)
+    raw+=decoder.decode(chunk,{stream:true})
+    // Some MCP servers keep the connection alive after the final SSE record.
+    if(raw.trimStart().startsWith('{')) continue
+    const frames=raw.split(/\r?\n\r?\n/)
+    raw=frames.pop()!
+    for(const frame of frames){
+      const result=eventData(frame)
+      if(result) return result
+    }
   }
-  const raw=Buffer.concat(chunks).toString().trim()
-  const frames=raw.startsWith('{')?[raw]:raw.split(/\r?\n/).filter(s=>s.startsWith('data:')).map(s=>s.slice(5))
-  for(const frame of frames){
-    const msg=JSON.parse(frame)
-    if(msg.id!==1) continue
-    const data=msg.result
-    if(msg.error||!data||data.isError) break
-    const result=data.structuredContent??JSON.parse(data.content?.[0]?.text)
-    if(result?.error||!result) break
-    return result
-  }
-  throw Error('missing result')
+  raw=(raw+decoder.decode()).trim()
+  const result=raw.startsWith('{')?packet(raw):eventData(raw)
+  if(!result) throw Error('missing result')
+  return result
+}
+function eventData(frame:string){
+  const lines=frame.split(/\r?\n/).filter(s=>s.startsWith('data:')).map(s=>s.slice(5))
+  if(lines.length) return packet(lines.join('\n'))
 }
 
 function plain(text:unknown,max:number){
@@ -57,9 +77,16 @@ export function sourcesFrom(data:any):Source[]{
   return sources
 }
 export function publicSearch(request:typeof fetch=fetch):Lookup{
-  return async input=>{
+  return async (input,stillAllowed=()=>true)=>{
     if(input.kind==='flight'){
-      const data=await call('flight',kiwiArgs(input.trip),request)
+      const signal=AbortSignal.timeout(25000)
+      const query=()=>call('flight',kiwiArgs(input.trip),request,signal)
+      const data=await query().catch(async error=>{
+        if(!(error instanceof TemporaryError)) throw error
+        await delay(700,undefined,{signal})
+        if(!stillAllowed()) throw Error('cancelled')
+        return query()
+      })
       return {text:formatFlights(input.trip,data)}
     }
     const query=input.query.slice(0,300)

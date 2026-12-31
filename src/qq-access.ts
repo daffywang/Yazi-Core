@@ -3,6 +3,11 @@ import { createHash, randomBytes } from 'node:crypto'
 
 export type Kind='dm'|'group'
 export type GPTMode='manual'|'auto'
+export const deliveryLabels={
+  pending:'已收到，正在处理',sent:'QQ 已接受回复',unknown:'已收到，未确认回复送达',
+  failed:'处理失败',limited:'已触发群内频率限制',duplicate:'已跳过重复消息'
+}
+export type Delivery=keyof typeof deliveryLabels
 type Grant={id:number,kind:Kind,created:number}
 const hash=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
@@ -24,6 +29,10 @@ export class Directory {
         peer TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(app,kind,peer)
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_room ON grants(app) WHERE kind='group';
+      CREATE TABLE IF NOT EXISTS delivery (
+        grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS gpt_policy (
         version INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT NOT NULL UNIQUE,
         grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
@@ -46,6 +55,10 @@ export class Directory {
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN group_id INTEGER REFERENCES grants(id) ON DELETE SET NULL')
     if(!columns.includes('search'))
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN search INTEGER NOT NULL DEFAULT 0')
+    if(!columns.includes('unlimited'))
+      this.db.exec('ALTER TABLE gpt_policy ADD COLUMN unlimited INTEGER NOT NULL DEFAULT 0')
+    if(!columns.includes('vision'))
+      this.db.exec('ALTER TABLE gpt_policy ADD COLUMN vision INTEGER NOT NULL DEFAULT 0')
     this.db.exec('COMMIT')
   }
   close(){this.db.close()}
@@ -55,6 +68,22 @@ export class Directory {
   lookup(kind:Kind,peer:string){
     return this.db.prepare('SELECT id,kind,created FROM grants WHERE app=? AND kind=? AND peer=?')
       .get(this.app,kind,hash(this.app,kind,peer)) as Grant|undefined
+  }
+  // A sequence number prevents a slow older reply from overwriting the latest status.
+  receiving(id:number,at:number){
+    const row=this.db.prepare(`INSERT INTO delivery(grant_id,seq,at,state)
+      SELECT id,1,?,'pending' FROM grants WHERE app=? AND id=?
+      ON CONFLICT(grant_id) DO UPDATE SET seq=seq+1,at=excluded.at,state='pending'
+      RETURNING seq`).get(at,this.app,id)
+    return Number(row?.seq)
+  }
+  delivered(id:number,seq:number,state:Delivery){
+    this.db.prepare(`UPDATE delivery SET state=? WHERE grant_id=? AND seq=?
+      AND EXISTS (SELECT 1 FROM grants WHERE id=? AND app=?)`).run(state,id,seq,id,this.app)
+  }
+  delivery(id:number){
+    return this.db.prepare(`SELECT d.at,d.state FROM delivery d JOIN grants g ON d.grant_id=g.id
+      WHERE g.app=? AND g.id=?`).get(this.app,id) as {at:number,state:Delivery}|undefined
   }
   revoke(id:number){
     return !!this.db.prepare('DELETE FROM grants WHERE app=? AND id=?').run(this.app,id).changes
@@ -71,26 +100,28 @@ export class Directory {
   setGPTMode(mode:GPTMode,now=Date.now()){
     this.configure({mode},now)
   }
-  configure(options:{mode?:GPTMode,group?:number|null,search?:boolean},now=Date.now()){
-    const {mode,group,search}=options
+  configure(options:{mode?:GPTMode,group?:number|null,search?:boolean,unlimited?:boolean,vision?:boolean},now=Date.now()){
+    const {mode,group,search,unlimited,vision}=options
     if(group!=null&&(!Number.isSafeInteger(group)||group<1)) throw Error('gpt group')
     // Replace in one statement so a queued message can never inherit changed access.
-    const change=this.db.prepare(`INSERT OR REPLACE INTO gpt_policy(app,grant_id,cap,since,mode,group_id,search)
-      SELECT app,grant_id,cap,?,coalesce(?,mode),CASE WHEN ? THEN ? ELSE group_id END,coalesce(?,search)
+    const change=this.db.prepare(`INSERT OR REPLACE INTO gpt_policy(app,grant_id,cap,since,mode,group_id,search,unlimited,vision)
+      SELECT app,grant_id,cap,?,coalesce(?,mode),CASE WHEN ? THEN ? ELSE group_id END,coalesce(?,search),
+        coalesce(?,unlimited),coalesce(?,vision)
       FROM gpt_policy WHERE app=? AND (? IS NULL OR EXISTS
         (SELECT 1 FROM grants WHERE app=? AND id=? AND kind='group'))`)
       .run(now,mode??null,Number(group!==undefined),group??null,search===undefined?null:Number(search),
+        unlimited===undefined?null:Number(unlimited),vision===undefined?null:Number(vision),
         this.app,group??null,this.app,group??null)
     if(!change.changes) throw Error(this.policy()?'gpt group':'no gpt policy')
   }
   policy(now=Date.now()){
-    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,mode,group_id AS groupId,search,
+    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,mode,group_id AS groupId,search,unlimited,vision,
       (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS used,
       (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS searches
       FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,hash(this.app,'search'),now-86400000,this.app) as
-      {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number}|undefined
+      {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number,unlimited:number,vision:number}|undefined
   }
-  // One shared rolling model limit and a separate search limit of the same size.
+  // Unlimited mode still counts usage and rejects duplicate and unauthorized requests.
   reserveGPT(id:number,version:number,message:string,now:number,service:'gpt'|'search'='gpt'){
     const cutoff=now-86400000
     const bucket=service==='gpt'?this.app:hash(this.app,'search')
@@ -98,7 +129,7 @@ export class Directory {
     return !!this.db.prepare(`INSERT OR IGNORE INTO gpt_calls(app,digest,at)
       SELECT ?,?,? FROM gpt_policy WHERE app=? AND (grant_id=? OR group_id=?) AND version=?
       AND (?='gpt' OR search=1)
-      AND cap>(SELECT count(*) FROM gpt_calls WHERE app=? AND at>?)`)
+      AND (unlimited=1 OR cap>(SELECT count(*) FROM gpt_calls WHERE app=? AND at>?))`)
       .run(bucket,hash(this.app,service,message),now,this.app,id,id,version,service,bucket,cutoff).changes
   }
   clear(){

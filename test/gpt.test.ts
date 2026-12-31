@@ -271,7 +271,7 @@ test('an earlier prefix-only installation migrates without opting in or losing u
   old.reserveGPT(1,policy.version,'some-id',Date.now())
   old.close()
   const legacy=new DatabaseSync(file)
-  legacy.exec('ALTER TABLE gpt_policy DROP COLUMN mode')
+  legacy.exec('ALTER TABLE gpt_policy DROP COLUMN mode; ALTER TABLE gpt_policy DROP COLUMN vision; ALTER TABLE gpt_policy DROP COLUMN unlimited; DROP TABLE delivery')
   legacy.close()
   const upgraded=new Directory(file,'bot')
   t.after(()=>upgraded.close())
@@ -484,4 +484,72 @@ test('search outage never produces a model-invented fare and in-flight revocatio
   assert.equal(await late,'unknown')
   assert.equal(sent.length,1)
   assert.equal(called.length,0)
+})
+
+test('local unlimited mode lifts both caps for the owner and invited group, without bypassing permissions or replays',async t=>{
+  const {post,admin,now,file,sent,called}=automatic(t,async()=> '回答',20,
+    async()=>({sources:[{title:'test',url:'https://example.org',excerpt:'示例'}]}))
+  admin.configure({group:3,search:true},now)
+  admin.configure({unlimited:true},now)
+  admin.configure({vision:true},now)
+  for(let i=0;i<46;i++){
+    const group=i%2===0
+    assert.equal(await post(group?'member':'owner','帮我查一下公开资料',group,String(i)),'sent')
+    assert.match(sent.at(-1).answer,/回答/)
+  }
+  assert.equal(admin.policy(now)?.used,46)
+  assert.equal(admin.policy(now)?.searches,46)
+  assert.equal(await post('owner','帮我查一下公开资料',false,'45'),'duplicate')
+  assert.equal(await post('stranger','帮我查一下公开资料',false,'new'),'ignored')
+  const other=new Directory(file,'bot')
+  t.after(()=>other.close())
+  const policy=other.policy(now)!
+  assert.equal(policy.unlimited,1)
+  assert.equal(policy.vision,1)
+  assert.equal(policy.groupId,3)
+  assert.equal(other.reserveGPT(2,policy.version,'visitor',now),false)
+  assert.equal(other.reserveGPT(1,policy.version,'45',now),false)
+  assert.equal(other.reserveGPT(1,policy.version,'45',now,'search'),false)
+  other.configure({unlimited:false},now)
+  await post('owner','帮我查一下公开资料',false,'after')
+  assert.match(sent.at(-1).answer,/上限/)
+  assert.equal(called.length,46)
+  assert.equal(other.policy(now)?.cap,20)
+  other.enableGPT(1,5,now)
+  assert.equal(other.policy(now)?.vision,0)
+  assert.equal(other.policy(now)?.unlimited,0)
+})
+
+test('private ping replies even during inference, and a burst of DMs no longer vanishes',async t=>{
+  const entered=Promise.withResolvers<void>(),wait=Promise.withResolvers<string>()
+  const {admin,post,sent}=automatic(t,async()=>{entered.resolve();return wait.promise})
+  const first=post('owner','帮我解释一个问题')
+  await entered.promise
+  assert.equal(admin.delivery(1)?.state,'pending')
+  assert.equal(await post('owner','测试连接'),'sent')
+  assert.match(sent[0].answer,/私聊已连接/)
+  assert.equal(admin.delivery(1)?.state,'sent')
+  wait.resolve('回答')
+  await first
+  for(let i=0;i<12;i++) assert.equal(await post('owner','你好'),'sent')
+  assert.equal(sent.length,14)
+  assert.equal(admin.policy()?.used,1)
+  admin.revoke(1)
+  assert.equal(admin.delivery(1),undefined)
+})
+
+test('queued private turn times out promptly and cannot run later or consume quota',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const entered=Promise.withResolvers<void>(),wait=Promise.withResolvers<string>()
+  const {post,sent,admin}=automatic(t,async()=>{entered.resolve();return wait.promise})
+  const first=post('owner','帮我写一篇文章')
+  await entered.promise
+  const second=post('owner','帮我写另一篇文章')
+  t.mock.timers.tick(25000)
+  assert.equal(await second,'sent')
+  assert.match(sent[0].answer,/排队超时/)
+  wait.resolve('第一篇')
+  await first
+  assert.equal(admin.policy()?.used,1)
+  assert.equal(sent.length,2)
 })

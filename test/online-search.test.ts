@@ -89,3 +89,50 @@ test('search errors and oversized untrusted output never become a model prompt',
     await assert.rejects(publicSearch(async()=>new Response(body))(input))
   }
 })
+
+test('retry a transient Kiwi HTTP 200 error once and finish without waiting for SSE disconnect',async()=>{
+  let count=0,closed=false
+  const lookup=publicSearch(async(_url,init)=>{
+    assert.deepEqual(JSON.parse(String(init?.body)).params.arguments,kiwiArgs(single))
+    count++
+    if(count===1) return Response.json({id:1,result:{structuredContent:{error:'Something went wrong.'}}})
+    return new Response(new ReadableStream({
+      start(controller){
+        const frame='event: message\r\ndata: '+JSON.stringify({id:1,result:{structuredContent:response}})+'\r\n\r\n'
+        controller.enqueue(Buffer.from(frame.slice(0,36)))
+        controller.enqueue(Buffer.from(frame.slice(36)))
+      },cancel(){closed=true}
+    }))
+  })
+  const answer=await new GPTRouter().respond('鸭仔，帮我查一下明年1月15日SFO到PVG的单程经济舱机票。',
+    {version:1,mode:'auto',lookup,ask:async()=>{throw Error('no GPT')}},now)
+  assert.equal(count,2)
+  assert.equal(closed,true)
+  assert.match(answer!,/US\$600/)
+})
+
+test('flight fallback preserves the exact trip, supports another try and never fabricates a quote',async()=>{
+  let count=0
+  const lookup=publicSearch(async()=>{
+    count++
+    return count===1?new Response(null,{status:429}):Response.json({id:1,result:{structuredContent:response}})
+  })
+  const router=new GPTRouter()
+  const cloud={version:1,mode:'auto' as const,lookup,ask:async()=>{throw Error('no GPT')}}
+  const answer=(await router.respond('明年1月15日SFO到PVG的单程经济舱机票',cloud,now))!
+  assert.match(answer,/未取得可核实的票价/)
+  assert.doesNotMatch(answer,/US\$/)
+  const link=new URL(answer.split('\n').at(-1)!)
+  assert.equal(link.origin,'https://www.google.com')
+  assert.equal(link.searchParams.get('q'),'Flights from SFO to PVG on 2027-01-15 one way for 1 adult economy')
+  assert.equal(count,1)
+  assert.match((await router.respond('再查一次',cloud,now))!,/US\$600/)
+  assert.equal(count,2)
+})
+
+test('a revoked search never performs a second flight request',async()=>{
+  let calls=0
+  const lookup=publicSearch(async()=>{calls++;return new Response(null,{status:503})})
+  await assert.rejects(lookup({kind:'flight',trip:single},()=>false))
+  assert.equal(calls,1)
+})

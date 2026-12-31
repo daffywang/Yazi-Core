@@ -1,12 +1,13 @@
+import { downloadQQImage, PhotoError, type ImageBytes } from './qq-image.ts'
 import { Core, type Model } from './core.ts'
 import { directEvent, qqEvent } from './qq.ts'
 import type { Lookup } from './online-search.ts'
 import type { Cloud } from './gpt-route.ts'
 import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
-import { Directory, type Kind } from './qq-access.ts'
+import { Directory, deliveryLabels, type Delivery, type Kind } from './qq-access.ts'
 
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,gpt?:AskGPT,lookup?:Lookup}
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -26,7 +27,7 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup}:Options){
+export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup,fetchImage=downloadQQImage}:Options){
   const directory=access??new Directory(':memory:',app)
   const run=sharedModel(model,clock)
   type Peer={core:Core,active:number,removed:boolean}
@@ -93,16 +94,25 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup}:
       }
       const cloud:Cloud|undefined=policy&&gpt&&(dm?policy.id:policy.groupId)===grant.id&&
         stamp>=Math.floor(policy.since/1000)*1000?{
-          version:policy.version,mode:policy.mode,
+          version:policy.version,mode:policy.mode,unlimited:!!policy.unlimited,vision:!!policy.vision,
           lookup:policy.search&&lookup?async input=>{
             const notice=reserve('search')
-            return notice?{text:notice}:lookup(input)
+            return notice?{text:notice}:lookup(input,()=>!closed&&clock()-stamp<=90000&&
+              directory.policy(clock())?.version===policy.version&&directory.lookup(kind,id)?.id===grant.id)
           }:undefined,
-          ask:question=>{
+          ask:async(question,photo)=>{
+            let image:ImageBytes|undefined
+            if(photo!==undefined){
+              if(!policy.vision||closed||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version||
+                directory.lookup(kind,id)?.id!==grant.id) return {notice:'消息已过期或授权已变更，未读取图片。'}
+              try{image=await fetchImage(photo)}catch(error){
+                return {notice:error instanceof PhotoError?error.message:'QQ 图片下载失败，请重新发送图片。'}
+              }
+            }
             const job=gptTail.then(async()=>{
               const notice=reserve('gpt')
               if(notice) return {notice}
-              return {answer:await gpt(question)}
+              return {answer:await gpt(question,image)}
             })
             gptTail=job.then(()=>{},()=>{})
             return job
@@ -115,10 +125,16 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup}:
           throw Error('GPT permission changed')
         await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
       }
+      let seq=0
+      try{seq=access?.receiving(grant.id,now)??0}catch{}
+      let state:Delivery='failed'
       peer.active++
       try{
-        return await (dm?peer.core.direct(dm,reply,cloud):peer.core.handle(group!,reply,cloud))
+        const result=await (dm?peer.core.direct(dm,reply,cloud):peer.core.handle(group!,reply,cloud))
+        if(Object.hasOwn(deliveryLabels,result)) state=result as Delivery
+        return result
       }finally{
+        if(seq&&!closed) try{access?.delivered(grant.id,seq,state)}catch{}
         peer.active--
         if(peer.removed&&!peer.active) peer.core.close()
       }

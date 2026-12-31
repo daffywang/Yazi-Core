@@ -14,6 +14,7 @@ function iso(y:number,m:number,d:number){
 }
 function dates(text:string,now:number){
   const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles'}).format(now)
+  text=text.replace(/明年\s*(?=\d{1,2}\s*月)/g,String(Number(today.slice(0,4))+1)+'年')
   const re=/(?:(20\d\d)[年/-])?(\d{1,2})[月/-](\d{1,2})(?:日|号)?|今天|明天|后天/g
   const found:string[]=[]
   for(const [token,y,m,d] of text.replace(/\s*([年月日号/\-])\s*/g,'$1').matchAll(re)){
@@ -110,10 +111,24 @@ export function formatFlights(trip:Flight,data:any){
     const line='US$'+item.price+' · '+out+(back?'\n返 '+back:'')+duration+bags+link
     offers.push({price:item.price,line})
   }
-  const title=trip.route+' · '+trip.depart+(trip.round?' 至 '+trip.back+' 往返':' 单程')+
-    ' · '+trip.adults+' 名成人 · '+cabinNames[trip.cabin]+(trip.direct?' · 只看直飞':'')
-  if(!offers.length) return title+'\nKiwi.com 本次未返回符合条件且可验证的报价。可以换日期或放宽条件。'
+  const title=flightTitle(trip)
+  if(!offers.length) return flightFallback(trip)
   const results=offers.sort((a,b)=>a.price-b.price).slice(0,3).map((t,i)=>(i+1)+'. '+t.line)
   const time=new Intl.DateTimeFormat('zh-CN',{timeZone:'America/Los_Angeles',dateStyle:'short',timeStyle:'short'}).format()
   return [title,...results,'Kiwi.com · 美西时间 '+time+' 查询，均为行程总价。起飞为当地时间，以预订页为准。'].join('\n')
+}
+
+function flightTitle(trip:Flight){
+  return trip.route+' · '+trip.depart+(trip.round?' 至 '+trip.back+' 往返':' 单程')+
+    ' · '+trip.adults+' 名成人 · '+cabinNames[trip.cabin]+(trip.direct?' · 只看直飞':'')
+}
+
+// A hand-off for the user to open. The bot never sends the conversation to Google.
+export function flightFallback(trip:Flight){
+  const [from,to]=trip.route.split(' → ')
+  const cabin={M:'economy',W:'premium economy',C:'business',F:'first class'}[trip.cabin]
+  const query=[trip.direct?'Nonstop flights':'Flights','from',from,'to',to,'on',trip.depart,
+    trip.round?'returning '+trip.back:'one way','for',trip.adults,trip.adults===1?'adult':'adults',cabin].join(' ')
+  return flightTitle(trip)+'\nKiwi.com 暂未返回匹配的报价，未取得可核实的票价。可打开 Google 机票核对条件和现价，或回复「再查一次」。\n'+
+    'https://www.google.com/travel/flights?curr=USD&q='+encodeURIComponent(query)
 }

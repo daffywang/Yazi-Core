@@ -89,3 +89,17 @@ test('revoking during inference prevents late replies even when another event pr
   assert.equal(await pending,'unknown')
   assert.deepEqual(sent,[])
 })
+
+test('per-conversation delivery status records unsuccessful sends and resists stale completions',async t=>{
+  const {admin,now}=fixture(t)
+  admin.redeem('dm','person',admin.issue('dm',now),now)
+  const hub=combined({app:'bot',access:admin,clock:()=>now,path:':memory:',
+    model:async()=> 'hi',send:async()=>{throw Error('private server details')}})
+  t.after(()=>hub.close())
+  await hub.receive(dm,{id:'test',content:'hello',timestamp:new Date(now).toISOString(),author:{user_openid:'person'}})
+  assert.deepEqual({...admin.delivery(1)},{at:now,state:'unknown'})
+  const old=admin.receiving(1,now),latest=admin.receiving(1,now+2)
+  admin.delivered(1,latest,'sent')
+  admin.delivered(1,old,'failed')
+  assert.deepEqual({...admin.delivery(1)},{at:now+2,state:'sent'})
+})

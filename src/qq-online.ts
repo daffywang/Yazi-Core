@@ -9,7 +9,7 @@ import { qqProfile } from './qq-profile.ts'
 import { binary, openClawGPT } from './openclaw-gpt.ts'
 import { publicSearch } from './online-search.ts'
 import { combined } from './qq-combined.ts'
-import { Directory, type Kind } from './qq-access.ts'
+import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
 const command=process.argv[2]
@@ -98,8 +98,10 @@ function showGPT(access:Directory){
   if(!policy) return console.log('QQ 的 GPT 调用已关闭。')
   const mode=policy.mode==='auto'?'自动模式':'手动模式'
   const scope=policy.groupId?'GPT 私聊 #'+policy.id+' + 群聊 #'+policy.groupId:'GPT 仅私聊 #'+policy.id
-  console.log(scope+' · '+mode+' · 过去 24 小时已用 '+policy.used+'/'+policy.cap+' 次')
-  console.log(policy.search?'联网搜索已开启 · 过去 24 小时已用 '+policy.searches+'/'+policy.cap+' 次':'联网搜索已关闭。')
+  const usage=(n:number)=>'过去 24 小时已用 '+n+(policy.unlimited?' 次 · 本地不限次':'/'+policy.cap+' 次')
+  console.log(scope+' · '+mode+' · '+usage(policy.used))
+  console.log(policy.vision?'图片识别已开启 · 授权会话的图片会发送给 OpenAI。':'图片识别已关闭。')
+  console.log(policy.search?'联网搜索已开启 · '+usage(policy.searches):'联网搜索已关闭。')
 }
 
 async function main(){
@@ -137,7 +139,7 @@ async function main(){
       const id=Number(process.argv[3]),cap=Number(process.argv[4])
       try{accessSync(binary,constants.X_OK)}catch{throw Error('missing claw')}
       access.enableGPT(id,cap)
-      console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。群聊和搜索已关闭。')
+      console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。群聊 GPT、搜索和图片识别已关闭。')
       console.log('当前为手动模式。发「问GPT 你的问题」，或用 '+script+'--gpt-auto 开启自动调用。')
       return
     }
@@ -153,6 +155,17 @@ async function main(){
       const group=command==='--gpt-group'?Number(process.argv[3]):null
       access.configure({group})
       if(group) console.log('该群所有成员 @ 鸭仔可触发同一模型，共用额度。每位成员的追问独立，群回复公开可见。')
+      showGPT(access)
+      return
+    }
+    if(command==='--unlimited'||command==='--limited'){
+      access.configure({unlimited:command==='--unlimited'})
+      showGPT(access)
+      if(command==='--unlimited') console.log('已取消本机的 GPT 和搜索次数上限，授权群成员也可消耗账号额度。服务商限制仍生效。')
+      return
+    }
+    if(command==='--vision-on'||command==='--vision-off'){
+      access.configure({vision:command==='--vision-on'})
       showGPT(access)
       return
     }
@@ -184,7 +197,11 @@ async function main(){
       console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
     }
     const grants=access.list()
-    for(const g of grants) console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
+    for(const g of grants){
+      console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
+      const last=access.delivery(g.id)
+      if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
+    }
     showGPT(access)
     if(first){
       if(!grants.some(g=>g.kind==='dm')) invite(access,'dm')

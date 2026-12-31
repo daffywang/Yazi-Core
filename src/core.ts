@@ -1,3 +1,4 @@
+import type { Photo } from './qq-image.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 
@@ -7,8 +8,8 @@ import { GPTRouter, type Cloud } from './gpt-route.ts'
 type Turn={question:string,reply:string}
 export type ModelInput={question:string,facts:string[],history?:Turn[]}
 export type Model=(input:ModelInput)=>Promise<string>
-export type Event={bot:string,id:string,group:string,sender:string,text:string,mentioned:boolean}
-export type DirectEvent={bot:string,id:string,sender:string,text:string}
+export type Event=DirectEvent & {group:string,mentioned:boolean}
+export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
 type Options={grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type Reply=(text:string)=>Promise<void>
 const key=(...ids:string[])=>createHash('sha256').update(JSON.stringify(ids)).digest('hex')
@@ -81,14 +82,28 @@ export class Core {
       this.db.prepare('UPDATE events SET state=? WHERE id=?').run(state,id)
       return state
     }
-    const rate=this.limit(room,user)
+    const ping=scope==='c2c'&&!e.photo&&e.text.trim()==='测试连接'
+    const rate=scope==='c2c'||cloud?.unlimited?'ok':this.limit(room,user)
     if(rate==='silent') return finish('limited')
     let answer='请求较多，请稍后再试。'
-    if(rate==='ok'&&this.pending<10){
+    if(ping) answer='Nie～私聊已连接。'+(cloud?'云端已授权。':'当前使用本地模型。')
+    else if(rate==='ok'&&this.pending<10){
       this.pending++
-      const job=this.tail.then(()=>this.answer(e.text.trim(),room,user,now,cloud))
+      // Reply on queue expiry even while an earlier inference is still running.
+      // The expired turn must never reach a model or mutate chat memory later.
+      const waiting=Promise.withResolvers<string>()
+      let expired=false
+      const timer=setTimeout(()=>{
+        expired=true
+        waiting.resolve('前一条还在处理，这条排队超时了，请稍后重发。')
+      },25000)
+      const job=this.tail.then(()=>{
+        clearTimeout(timer)
+        if(expired) return waiting.promise
+        return this.answer(e.text.trim(),room,user,now,cloud,e.photo)
+      })
       this.tail=job.then(()=>{},()=>{})
-      try{answer=await job}catch(error){
+      try{answer=await Promise.race([job,waiting.promise])}catch(error){
         answer=error instanceof InvalidReply?'这次没能生成完整答复，请再试一次。':'本地服务暂时不可用，请稍后再试。'
       }
       finally{this.pending--}
@@ -97,9 +112,10 @@ export class Core {
     return finish('sent')
   }
 
-  private async answer(text:string,room:string,user:string,now:number,cloud?:Cloud){
+  private async answer(text:string,room:string,user:string,now:number,cloud?:Cloud,photo?:Photo){
     if(Date.now()-now>25000) return '请求已超时，请重试。'
-    if(!text) return '目前只支持文字。'
+    if(photo&&'error' in photo) return photo.error
+    if(!text&&!photo) return '我没有收到文字或可识别的图片，请重新发送。'
     if(text.length>2000) return '请将问题缩短到 2000 字以内。'
     const dm=this.cfg.peer!==undefined
     // A member's private chat and their mentions in a group have distinct keys.
@@ -109,7 +125,7 @@ export class Core {
       if(this.routers.size>=100) this.routers.delete(this.routers.keys().next().value!)
       this.routers.set(user,router)
     }
-    const reply=await router.respond(text,cloud,now)
+    const reply=await router.respond(text,cloud,now,photo?.url)
     if(reply!==undefined) return reply
     if(/^本地[：:]/.test(text)){
       text=text.slice(3).trim()
@@ -121,7 +137,6 @@ export class Core {
       this.turns=[]
       return '已清空近期对话。主动保存的临时记录仍可通过「我的记录」查看。'
     }
-    if(dm && text==='测试连接') return '私聊已连接。发一句「你好」试试本地模型吧。'
     if(dm && /^(记住群约定|群约定|忘记群约定)/.test(text)) return '私聊测试不能访问群约定。用「记住：内容」和「我的记录」测试临时记忆。'
     const save=(dm?/^记住[：:]([\s\S]*)$/:/^记住群约定[：:]([\s\S]*)$/).exec(text)
     if(save){

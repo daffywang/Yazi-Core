@@ -23,10 +23,11 @@ test('CLI smoke test with isolated local model stub and fresh processes', {timeo
   await once(server,'listening')
   const addr=server.address()
   if(!addr||typeof addr==='string') throw Error('missing port')
+  const port=addr.port
   async function run(line:string){
     const child=spawn(process.execPath,['--input-type=module','-e',`
       const request=globalThis.fetch
-      globalThis.fetch=(url,opts)=>request(url.replace('127.0.0.1:11434','127.0.0.1:${addr.port}'),opts)
+      globalThis.fetch=(url,opts)=>request(url.replace('127.0.0.1:11434','127.0.0.1:${port}'),opts)
       await import('./src/chat.ts')
     `],{env:{...process.env,YAZI_DATA_DIR:dir},timeout:5000})
     let output=''
