@@ -1,5 +1,6 @@
 import { qqProfile } from './qq-profile.ts'
-const {model:modelName,context:qqContext}=qqProfile
+import { chatPayload, finalReply, InvalidReply } from './ollama.ts'
+const modelName=qqProfile.model
 
 const start=Date.now()
 const seconds=()=>Math.floor((Date.now()-start)/1000)
@@ -9,11 +10,7 @@ try{
   const response=await fetch('http://127.0.0.1:11434/api/chat',{
     method:'POST',redirect:'error',signal:AbortSignal.timeout(180000),
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({
-      model:modelName,stream:false,think:false,keep_alive:'15m',
-      options:{num_ctx:qqContext,num_predict:8},
-      messages:[{role:'user',content:'Reply only OK.'}]
-    })
+    body:JSON.stringify(chatPayload({question:'你好',facts:[]},'qq',true))
   })
   if(!response.ok){
     const detail=await response.text()
@@ -23,14 +20,13 @@ try{
     console.error('Ollama 返回 HTTP '+response.status+'。'+hint)
     process.exitCode=1
   }else{
-    const result=await response.json()
-    if(typeof result.message?.content!=='string'||!result.message.content.trim()){
-      console.error('Ollama 未返回有效文字，请尝试 ollama run '+modelName+' "你好"。')
-      process.exitCode=1
-    }else console.log('本地预热完成，用时 '+seconds()+' 秒。')
+    finalReply(await response.json())
+    console.log('本地预热完成，用时 '+seconds()+' 秒。问候自检通过。')
   }
 }catch(error){
-  if(error instanceof Error && error.name==='TimeoutError'){
+  if(error instanceof InvalidReply){
+    console.error('问候自检没有收到有效文字，已拦截异常回复。请检查 Ollama 模型版本后重试。')
+  }else if(error instanceof Error && error.name==='TimeoutError'){
     console.error('本地预热超过 180 秒。请运行 ollama ps 检查模型加载情况。')
   }else if(error instanceof SyntaxError){
     console.error('本机 11434 端口返回的数据格式异常，请检查 Ollama 服务。')

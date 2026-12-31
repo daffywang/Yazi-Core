@@ -14,8 +14,9 @@ test('CLI smoke test with isolated local model stub and fresh processes', {timeo
     if(req.url!=='/api/chat') return res.writeHead(404).end()
     let body=''
     for await(const chunk of req) body+=chunk
-    const {facts}=JSON.parse(JSON.parse(body).messages[1].content)
-    res.end(JSON.stringify({message:{content:facts.join(',')||'empty'}}))
+    const {messages}=JSON.parse(body)
+    const facts=messages.length>2?JSON.parse(messages[1].content.slice(messages[1].content.indexOf('['))):[]
+    res.end(JSON.stringify({message:{content:JSON.stringify({reply:facts.join(',')||'empty'})}}))
   })
   t.after(()=>{server.close();rmSync(dir,{recursive:true,force:true})})
   server.listen(0,'127.0.0.1')

@@ -2,9 +2,9 @@ import { Core, type Model } from './core.ts'
 import { qqEvent, directEvent, dispatch } from './qq.ts'
 
 type Transport = (target:{scope:'group'|'c2c',targetId:string,msgId:string},text:string)=>Promise<unknown>
-type Session = {mode?:'dm'|'group',app:string,path:string,code:string,model:Model,send:Transport,clock?:()=>number}
+export type Session = {rememberTurns?:boolean,mode?:'dm'|'group',app:string,path:string,code:string,model:Model,send:Transport,clock?:()=>number}
 
-export function session({mode='group',app,path,code,model,send,clock=Date.now}:Session){
+export function session({rememberTurns=false,mode='group',app,path,code,model,send,clock=Date.now}:Session){
   const until=clock()+10*60_000
   let core:Core|undefined
   let bound=''
@@ -24,7 +24,7 @@ export function session({mode='group',app,path,code,model,send,clock=Date.now}:S
       const content=e.text.trim()
       if(!core){
         if(now>=until||content!=='绑定 '+code) return 'ignored'
-        core=new Core({bot:app,role:'yazi',model,path,peer:direct?.sender,groups:group?[target]:[]})
+        core=new Core({rememberTurns,bot:app,role:'yazi',model,path,peer:direct?.sender,groups:group?[target]:[]})
         bound=target
         boundAt=Math.floor(now/1000)*1000
         return 'paired'

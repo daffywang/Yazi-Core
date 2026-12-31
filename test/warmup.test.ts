@@ -12,10 +12,10 @@ function run(code:string){
 }
 
 test('QQ probe uses a short generation and the same model settings as chat',async()=>{
-  const r=run("console.log(init.body); return Response.json({message:{content:'OK'}})")
+  const r=run("console.log(init.body); return Response.json({message:{content:JSON.stringify({reply:'OK'})}})")
   assert.equal(r.status,0)
   const probe=JSON.parse(r.stdout.split('\n')[1])
-  assert.equal(probe.options.num_predict,8)
+  assert.equal(probe.options.num_predict,96)
   assert.equal(probe.options.num_ctx,qqProfile.context)
   const model=ollama(async(_,init)=>{
     const chat=JSON.parse(String(init.body))
@@ -23,7 +23,7 @@ test('QQ probe uses a short generation and the same model settings as chat',asyn
     assert.equal(chat.model,probe.model)
     assert.equal(chat.keep_alive,probe.keep_alive)
     assert.equal(chat.options.num_predict,qqProfile.predict)
-    return Response.json({message:{content:'OK'}})
+    return Response.json({message:{content:JSON.stringify({reply:'OK'})}})
   },'qq')
   assert.equal(await model({facts:[],question:'你好'}),'OK')
 })

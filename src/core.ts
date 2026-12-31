@@ -1,10 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 
-export type Model=(input:{question:string,facts:string[]})=>Promise<string>
+import { InvalidReply } from './ollama.ts'
+
+type Turn={question:string,reply:string}
+export type ModelInput={question:string,facts:string[],history?:Turn[]}
+export type Model=(input:ModelInput)=>Promise<string>
 export type Event={bot:string,id:string,group:string,sender:string,text:string,mentioned:boolean}
 export type DirectEvent={bot:string,id:string,sender:string,text:string}
-type Options={peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
+type Options={rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type Reply=(text:string)=>Promise<void>
 const key=(...ids:string[])=>createHash('sha256').update(JSON.stringify(ids)).digest('hex')
 const valid=(v:unknown)=>typeof v==='string' && v.trim().length>0 && v.length<=256
@@ -16,6 +20,7 @@ export class Core {
   private pending=0
   private limits=new Map<string,number>()
   private minute=-1
+  private turns: Array<Turn & {at:number}> = []
 
   constructor(cfg:Options){
     this.cfg=cfg
@@ -81,7 +86,9 @@ export class Core {
       this.pending++
       const job=this.tail.then(()=>this.answer(e.text.trim(),room,user,now))
       this.tail=job.then(()=>{},()=>{})
-      try{answer=await job}catch{answer='本地服务暂时不可用，请稍后再试。'}
+      try{answer=await job}catch(error){
+        answer=error instanceof InvalidReply?'这次没能生成完整答复，请再试一次。':'本地服务暂时不可用，请稍后再试。'
+      }
       finally{this.pending--}
     }
     try{await send(answer)}catch{return finish('unknown')}
@@ -93,6 +100,10 @@ export class Core {
     if(!text) return '目前只支持文字。'
     if(text.length>2000) return '请将问题缩短到 2000 字以内。'
     const dm=this.cfg.peer!==undefined
+    if(dm && text==='清空上下文'){
+      this.turns=[]
+      return '已清空近期对话。主动保存的临时记录仍可通过「我的记录」查看。'
+    }
     if(dm && text==='测试连接') return '私聊已连接。发一句「你好」试试本地模型吧。'
     if(dm && /^(记住群约定|群约定|忘记群约定)/.test(text)) return '私聊测试不能访问群约定。用「记住：内容」和「我的记录」测试临时记忆。'
     const save=(dm?/^记住[：:]([\s\S]*)$/:/^记住群约定[：:]([\s\S]*)$/).exec(text)
@@ -105,14 +116,26 @@ export class Core {
       return '已保存群约定 #'+row.lastInsertRowid+'，本群成员均可查看。'
     }
     const del=(dm?/^忘记\s+#?(\d+)$/:/^忘记群约定\s+#?(\d+)$/).exec(text)
-    if(del) return this.db.prepare('DELETE FROM facts WHERE room=? AND author=? AND id=?')
-      .run(room,user,del[1]).changes?'已删除。':'记录不存在或无权删除。'
+    if(del){
+      const deleted=this.db.prepare('DELETE FROM facts WHERE room=? AND author=? AND id=?').run(room,user,del[1]).changes
+      if(deleted) this.turns=[]
+      return deleted?'已删除。':'记录不存在或无权删除。'
+    }
     if(/私人|私聊|执行命令|读[取]?文件|转发到|shell|终端/.test(text)) return '我没有权限访问私人信息或操作设备。'
     if(/实时|最新|天气|联网|查一下|搜索/.test(text)) return '当前未联网搜索，无法核实实时信息。'
     const rows=this.db.prepare('SELECT id,body FROM facts WHERE room=? ORDER BY id DESC LIMIT 10').all(room)
     if(text===(dm?'我的记录':'群约定')) return rows.map(r=>'#'+r.id+' '+r.body).join('\n')||(dm?'还没有临时记录。':'还没有群约定。')
-    const out=await this.cfg.model({question:text,facts:rows.map(r=>String(r.body))})
+    const input:ModelInput={question:text,facts:rows.map(r=>String(r.body))}
+    if(dm && this.cfg.rememberTurns){
+      this.turns=this.turns.filter(turn=>now-turn.at<30*60_000)
+      if(this.turns.length) input.history=this.turns.map(({question,reply})=>({question,reply}))
+    }
+    const out=await this.cfg.model(input)
     if(typeof out!=='string'||!out.trim()) throw Error('empty model response')
+    if(dm && this.cfg.rememberTurns){
+      this.turns.push({at:now,question:text.slice(0,240),reply:out.trim().slice(0,240)})
+      this.turns=this.turns.slice(-3)
+    }
     return out.trim().slice(0,1800)
   }
 }

@@ -95,7 +95,7 @@ test('Ollama request stays on loopback and carries no tools',async ()=>{
     const body=JSON.parse(String(init.body))
     assert.equal(body.tools,undefined)
     assert.equal(body.model,'qwen3:8b')
-    return Response.json({message:{content:'好'}})
+    return Response.json({message:{content:JSON.stringify({reply:'好'})}})
   })
   assert.equal(await model({facts:[],question:'hi'}),'好')
 })

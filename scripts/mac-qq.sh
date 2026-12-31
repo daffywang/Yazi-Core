@@ -1,10 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --dm ) ]]; then
-  echo '用法：bash scripts/mac-qq.sh [--dm]'; exit 2
+if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --dm && "${1:-}" != --both ) ]]; then
+  echo '用法：bash scripts/mac-qq.sh [--dm|--both]'; exit 2
 fi
 if [[ "${1:-}" == --dm ]]; then echo '本次仅启用单人私聊测试，不接收群聊。'; fi
+if [[ "${1:-}" == --both ]]; then echo '本次支持一个群和多个独立私聊。'; fi
 cd "$(dirname "$0")/.."
 if [[ $(uname -s) != Darwin ]]; then echo '请在 MacBook Pro 的终端中运行。'; exit 1; fi
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Applications/Ollama.app/Contents/Resources"
