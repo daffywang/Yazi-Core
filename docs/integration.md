@@ -2,6 +2,8 @@
 
 ## QQ / OpenClaw
 
+The standalone Mac runner uses the official QQBot SDK directly. Keep OpenClaw disconnected from that bot. The following gates apply to a future OpenClaw path.
+
 Reference shape: [GroupMessageEvent v2.0.4](https://github.com/tencent-connect/openclaw-qqbot/blob/v2.0.4/src/types.ts). Pin and recheck the actual installed version before live tests.
 
 1. Use a separate test bot and profile. Verify group access in the QQ console. Start with one explicitly allowed test group. Do not change existing assistant profiles.
@@ -12,4 +14,4 @@ Reference shape: [GroupMessageEvent v2.0.4](https://github.com/tencent-connect/o
 
 ## Client
 
-Target Yazi V10.2 (Build 12). Pending source verification. Check marketing and build version, authentication, request and reply schema, consent, timeout and offline behavior against the actual client. Keep the client disconnected until fixtures pass. Never accept client-supplied group identity or share CLI storage with the app.
+Target Yazi V10.2 (Build 12). Client source checked. Native device and HTTPS smoke tests are pending. Check marketing and build version, authentication, request and reply schema, consent, timeout and offline behavior against the actual client. Keep the client disconnected until fixtures pass. Never accept client-supplied group identity or share CLI storage with the app.

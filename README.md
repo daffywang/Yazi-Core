@@ -2,9 +2,21 @@
 
 A local-first group assistant prototype for Node.js 24. TypeScript runs directly in Node. No dependency installation, external accounts or credentials required for the demo.
 
+## MacBook Pro · QQ 单群试运行
+
+使用腾讯官方 SDK 和本机 Ollama。仅适用于已获得群 @ 权限、允许 WebSocket 接收的 QQ 机器人。不要同时运行绑定同一机器人的 OpenClaw 实例。此路径不使用 App 中继或付费 API。
+
+1. 安装 [Node.js 24](https://nodejs.org/en/download) 和 [Ollama](https://ollama.com/download/mac)。打开 Ollama。用 Mac 终端进入本项目目录，执行 `bash scripts/mac-qq.sh`。
+2. 脚本检查依赖、按需询问是否下载模型、安装锁定依赖并运行测试，完成一次真实本机推理后才显示扫码入口。只用自己的 QQ 扫码，选择一个机器人。账号凭据只在本次进程中使用。
+3. 确保机器人已加入获准的测试群。终端提示连接后，在该群通过 QQ 的 @ 菜单选中机器人，空格后输入终端显示的“绑定 随机码”。十分钟内第一个正确配对的群获得本次会话权限。切勿将二维码或配对码发给他人。终端显示已绑定后，再 @ 机器人发送“你好”。普通消息、私聊、其他群和过期消息会被忽略。
+4. Mac 需保持联网、开盖、终端运行。Ctrl+C 停止。重新启动须重新扫码和绑定。常规消息不写入聊天历史，显式群约定和去重元数据保存在本机 ~/Library/Application Support/YaziQQ/groups.sqlite，未加密。使用虚构测试数据。切换设备前先停止原进程。
+
+若成功连接但没有配对提示，请检查群权限、机器人是否在群内、是否使用真正的 @ 和系统时间。若只有 Webhook 权限，请停止此流程。不要向公网开放本机端口。
+
 ## 离线运行
 
 ```sh
+npm ci --ignore-scripts
 npm test
 npm run demo
 ```
@@ -25,7 +37,7 @@ npm run chat
 
 ## 运行边界
 
-- src/qq.ts 只转换已认证的群 @ 事件并绑定回复目标。当前没有连接真实 QQ、OpenClaw、App 或云端服务。集成前请读 [接入检查](docs/integration.md)。
+- src/qq.ts 只转换已认证的群 @ 事件并绑定回复目标。QQ 试运行入口见 src/qq-live.ts。默认演示不会连接 QQ。集成前请读 [接入检查](docs/integration.md)。
 - 每分钟每个群 20 次、每个成员 5 次，单进程串行处理，最多 10 个待处理任务。排队超过 25 秒不再启动推理，模型请求另设 25 秒超时。模型地址固定为本机 11434，禁止重定向。无工具执行或云端回退。
 - 仅显式保存的群约定持久化，最多发送本群最近 10 条给模型。敏感词检查仅作提示，不能可靠识别全部隐私。不要保存个人资料或凭据。
 - 同一消息 ID 七天内最多尝试发送一次。发送状态不明或进程在登记后异常退出时，可能漏答。当前适合单机开发测试。
