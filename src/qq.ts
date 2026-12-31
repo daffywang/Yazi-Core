@@ -1,4 +1,4 @@
-import type { Event } from './core.ts'
+import type { Event, DirectEvent } from './core.ts'
 
 // Only feed authenticated platform events here. This function does not verify a webhook.
 export function qqEvent(bot:string,frame:unknown):Event|null{
@@ -20,4 +20,12 @@ export async function dispatch(core:Core,bot:string,frame:unknown,send:Send){
   if(!event) return 'ignored'
   const to=Object.freeze({group:event.group,message:event.id,bot:event.bot})
   return core.handle(event,text=>send(to,text))
+}
+
+// Accept a QQ friend message only. Channel direct messages use a different identity.
+export function directEvent(bot:string,t:string,d:any):DirectEvent|null{
+  if(t!=='C2C_MESSAGE_CREATE'||d?.author?.bot||d?.group_openid||d?.author?.member_openid) return null
+  const sender=d?.author?.user_openid
+  if(![bot,d?.id,sender].every(x=>typeof x==='string'&&x.trim()&&x.length<=256)) return null
+  return {bot,id:d.id,sender,text:typeof d.content==='string'?d.content:''}
 }

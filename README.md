@@ -2,6 +2,15 @@
 
 A local-first group assistant prototype for Node.js 24. TypeScript runs directly in Node. No dependency installation, external accounts or credentials required for the demo.
 
+## MacBook Pro · QQ 单人私聊测试
+
+已准备好 Ollama 和 QQ 机器人时，在仓库根目录运行 `bash scripts/mac-qq.sh --dm`。如有同一机器人进程，先按 Ctrl+C 停止。此模式要求机器人能收到 C2C 消息，无需加入群聊。
+
+1. 在 Mac 上等预热完成，使用手机 QQ 扫码选择自己的机器人。不要分享二维码或配对码。
+2. 在 10 分钟内将终端显示的整行“绑定 随机码”发到机器人的 QQ 私聊窗口。无需 @。配对码是本次访问凭证，最先发对的账号将独占本次测试。终端提示“私聊已绑定”后方可测试。
+3. 先发“测试连接”验证 QQ 收发，再发“你好”测试本地大模型。可用“记住：周末骑车”“我的记录”“忘记 1”测试临时记录。每分钟最多 5 次。仅显式保存的测试记录供模型后续读取，普通对话不保留历史。
+4. 此模式忽略群聊及其他私聊，临时记录仅在本次进程的内存中，Ctrl+C 退出即清除，不会删除 QQ 平台上的聊天记录。改测群聊时重新启动，不加 --dm。
+
 ## MacBook Pro · QQ 单群试运行
 
 使用腾讯官方 SDK 和本机 Ollama。仅适用于已获得群 @ 权限、允许 WebSocket 接收的 QQ 机器人。不要同时运行绑定同一机器人的 OpenClaw 实例。此路径不使用 App 中继或付费 API。
