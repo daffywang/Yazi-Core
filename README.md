@@ -33,6 +33,18 @@ bash scripts/mac-qq.sh --online
 - 机器人凭据保存在登录钥匙串。授权库 `~/Library/Application Support/YaziQQ/access.sqlite` 保存按机器人隔离的标识摘要、授权时间及短期邀请码摘要。状态文件只记录状态和时间。私聊历史与临时记录仅在内存中，进程重启会清空。已明确保存的群约定和去重信息沿用本机 `groups.sqlite`。撤销或清除配对不会删除群约定，也不会清除 QQ 平台数据。
 - 下方的 `--both`、`--dm` 和默认单群命令仍是临时测试模式，独立于常驻授权。不要在同一机器人上并行运行两种模式。
 
+## 用 OpenClaw 单独检查本地 Qwen
+
+可选步骤。适合已安装 OpenClaw CLI、Node.js 24 和本机 Ollama 的 Mac。用 `ollama list` 确认已有 `qwen3:4b`。无需重新绑定 QQ 或登录云端账号。
+
+```sh
+bash scripts/mac-openclaw.sh
+```
+
+先检查单一数字回答，再检查简短的中文问候。需要自己提问时，运行 `bash scripts/mac-openclaw.sh --ask` 并输入一行文字。两种方式都调用 OpenClaw 的本地 `infer model run`，向本机 Ollama 传递 JSON 格式要求，只取通过校验的 `reply`。遇到已知分析标记、格式错误或不完整的 JSON 会报错，不会从原文中猜测答案。格式检查无法识别所有不合适的内容。
+
+脚本每次单独创建临时配置和状态目录，正常退出时清理。不会改写现有 OpenClaw 配置、注册自动启动或接管 QQ。直接运行原来的 OpenClaw 命令不会应用这里的格式检查。QQ 仍通过本地 Ollama 直接回答。此步骤没有启用联网搜索。
+
 ## MacBook Pro · 群聊和多人私聊临时测试
 
 ```sh
