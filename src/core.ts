@@ -1,0 +1,101 @@
+import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
+
+export type Model=(input:{question:string,facts:string[]})=>Promise<string>
+export type Event={bot:string,id:string,group:string,sender:string,text:string,mentioned:boolean}
+type Options={path:string,role:string,bot:string,groups:string[],model:Model}
+type Reply=(text:string)=>Promise<void>
+const key=(...ids:string[])=>createHash('sha256').update(JSON.stringify(ids)).digest('hex')
+const valid=(v:unknown)=>typeof v==='string' && v.trim().length>0 && v.length<=256
+
+export class Core {
+  private db:DatabaseSync
+  private cfg:Options
+  private tail=Promise.resolve()
+  private pending=0
+  private limits=new Map<string,number>()
+  private minute=-1
+
+  constructor(cfg:Options){
+    this.cfg=cfg
+    this.db=new DatabaseSync(cfg.path)
+    this.db.exec(`
+      PRAGMA busy_timeout=2000;
+      PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS events(
+        id TEXT PRIMARY KEY, state TEXT NOT NULL, created INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS facts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL,
+        author TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS by_room ON facts(room,id);
+    `)
+  }
+  close(){this.db.close()}
+
+  private limit(room:string,user:string){
+    const minute=Math.floor(Date.now()/60000)
+    if(this.minute!==minute){this.limits.clear();this.minute=minute}
+    for(const [id,max] of [[room,20],[user,5]] as const){
+      const n=(this.limits.get(id)??0)+1
+      this.limits.set(id,n)
+      if(n>max) return n===max+1?'warn':'silent'
+    }
+    return 'ok'
+  }
+
+  async handle(input:Event,send:Reply){
+    const e={...input}
+    if(![e.bot,e.group,e.sender,e.id].every(valid)||e.bot!==this.cfg.bot||
+      e.sender===e.bot||e.mentioned!==true||!this.cfg.groups.includes(e.group)||
+      typeof e.text!=='string') return 'ignored'
+    const room=key('qq','group',this.cfg.role,e.bot,e.group)
+    const user=key(room,e.sender)
+    const id=key('qq',e.bot,e.group,e.id)
+    const now=Date.now()
+    this.db.prepare('DELETE FROM events WHERE created<?').run(now-7*86400000)
+    if(!this.db.prepare("INSERT OR IGNORE INTO events VALUES(?,'claimed',?)").run(id,now).changes)
+      return 'duplicate'
+    const finish=(state:string)=>{
+      this.db.prepare('UPDATE events SET state=? WHERE id=?').run(state,id)
+      return state
+    }
+    const rate=this.limit(room,user)
+    if(rate==='silent') return finish('limited')
+    let answer='请求较多，请稍后再试。'
+    if(rate==='ok'&&this.pending<10){
+      this.pending++
+      const job=this.tail.then(()=>this.answer(e.text.trim(),room,user,now))
+      this.tail=job.then(()=>{},()=>{})
+      try{answer=await job}catch{answer='本地服务暂时不可用，请稍后再试。'}
+      finally{this.pending--}
+    }
+    try{await send(answer)}catch{return finish('unknown')}
+    return finish('sent')
+  }
+
+  private async answer(text:string,room:string,user:string,now:number){
+    if(Date.now()-now>25000) return '请求已超时，请重试。'
+    if(!text) return '目前只支持文字。'
+    if(text.length>2000) return '请将问题缩短到 2000 字以内。'
+    const save=/^记住群约定[：:]([\s\S]*)$/.exec(text)
+    if(save){
+      const body=save[1].trim()
+      if(!body||body.length>240||/密码|私人|身份证|密钥|手机号|token|secret|api.?key|\d{8}|@|[\r\n]/i.test(body))
+        return '拒绝保存，请只提供简短、可公开的群事项。'
+      const row=this.db.prepare('INSERT INTO facts(room,author,body,created) VALUES(?,?,?,?)').run(room,user,body,now)
+      return '已保存群约定 #'+row.lastInsertRowid+'，本群成员均可查看。'
+    }
+    const del=/^忘记群约定\s+#?(\d+)$/.exec(text)
+    if(del) return this.db.prepare('DELETE FROM facts WHERE room=? AND author=? AND id=?')
+      .run(room,user,del[1]).changes?'已删除。':'记录不存在或无权删除。'
+    if(/私人|私聊|执行命令|读[取]?文件|转发到|shell|终端/.test(text)) return '我没有权限访问私人信息或操作设备。'
+    if(/实时|最新|天气|联网|查一下|搜索/.test(text)) return '当前未联网搜索，无法核实实时信息。'
+    const rows=this.db.prepare('SELECT id,body FROM facts WHERE room=? ORDER BY id DESC LIMIT 10').all(room)
+    if(text==='群约定') return rows.map(r=>'#'+r.id+' '+r.body).join('\n')||'还没有群约定。'
+    const out=await this.cfg.model({question:text,facts:rows.map(r=>String(r.body))})
+    if(typeof out!=='string'||!out.trim()) throw Error('empty model response')
+    return out.trim().slice(0,1800)
+  }
+}
