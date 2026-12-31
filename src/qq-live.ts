@@ -28,7 +28,7 @@ async function main(){
   bot.on('ready',()=>{
     if(active) return
     const code=randomBytes(6).toString('hex')
-    active=session({app:String(appId),path:join(dir,'groups.sqlite'),code,model:ollama(),
+    active=session({app:String(appId),path:join(dir,'groups.sqlite'),code,model:ollama(fetch,'qq'),
       send:(target,text)=>bot.sendText(target,text)})
     console.log('QQ 已连接。请在唯一测试群内用真正的 @ 提及机器人，随后输入：绑定 '+code)
     console.log('10 分钟内有效。配对前不回答任何问题。')

@@ -69,7 +69,6 @@ fi
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run doctor
-echo '正在预热 Qwen，首次运行可能需要一点时间…'
-node --input-type=module -e 'import {ollama} from "./src/ollama.ts"; const s=await ollama()({question:"你好", facts:[]}); if(!s?.trim())process.exit(1)' || { echo '本机推理失败或超过 25 秒，请关闭占用内存的程序后重试。'; exit 1; }
-echo '预热成功。请保持窗口打开，按 Ctrl+C 停止。'
+node src/warmup.ts
+echo '请保持窗口打开，按 Ctrl+C 停止。'
 exec caffeinate -i node src/qq-live.ts
