@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 
 import { InvalidReply } from './ollama.ts'
-import type { AskGPT } from './openclaw-gpt.ts'
+import { GPTRouter, type Cloud } from './gpt-route.ts'
 
 type Turn={question:string,reply:string}
 export type ModelInput={question:string,facts:string[],history?:Turn[]}
@@ -16,6 +16,7 @@ const valid=(v:unknown)=>typeof v==='string' && v.trim().length>0 && v.length<=2
 
 export class Core {
   private db:DatabaseSync
+  private gpt=new GPTRouter()
   private cfg:Options
   private tail=Promise.resolve()
   private pending=0
@@ -61,13 +62,13 @@ export class Core {
     return this.process(e,e.group,send)
   }
 
-  async direct(e:DirectEvent,send:Reply,cloud?:AskGPT){
+  async direct(e:DirectEvent,send:Reply,cloud?:Cloud){
     if(![e.bot,e.sender,e.id].every(valid)||e.sender!==this.cfg.peer||e.sender===e.bot||
       e.bot!==this.cfg.bot||typeof e.text!=='string') return 'ignored'
     return this.process({...e},e.sender,send,cloud)
   }
 
-  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:AskGPT){
+  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud){
     const scope=this.cfg.peer!==undefined?'c2c':'group'
     const room=key('qq',scope,this.cfg.role,e.bot,conversation)
     const user=key(room,e.sender)
@@ -96,23 +97,18 @@ export class Core {
     return finish('sent')
   }
 
-  private async answer(text:string,room:string,user:string,now:number,cloud?:AskGPT){
+  private async answer(text:string,room:string,user:string,now:number,cloud?:Cloud){
     if(Date.now()-now>25000) return '请求已超时，请重试。'
     if(!text) return '目前只支持文字。'
     if(text.length>2000) return '请将问题缩短到 2000 字以内。'
     const dm=this.cfg.peer!==undefined
-    if(dm && text==='我的授权编号'&&this.cfg.grantId) return '当前私聊授权编号 #'+this.cfg.grantId+'。'
-    const command=/^(?:(?:问\s*gpt|\/gpt)(?=\s|[：:]|$)|gpt(?=[：:]))[：:\s]*/i.exec(text)
-    if(command){
-      if(!dm||!cloud) return '这个会话未开启 GPT，普通聊天仍可用。'
-      const question=text.slice(command[0].length).trim()
-      if(!question) return '请发「问GPT 你的问题」。只会发送本次问题给云端。'
-      if(/密码|密钥|验证码|身份证|手机号|私聊|私人|令牌|api[ _-]?key|bearer\s|sk-|token|secret|\/auth\/callback|\d{8}|\S+@\S+|-----BEGIN|[\u0000-\u0008\u000e-\u001f]/i.test(question))
-        return '这条消息可能含敏感信息，未发往云端。请去掉相关内容后重试。'
-      if(/实时|最新|天气|联网|查一下|查.{0,10}(票价|机票|航班)|搜索|今日.{0,6}价格/.test(question))
-        return '目前没有实时搜索，无法核实最新信息。可以问我如何查询。'
-      try{return await cloud(question)}catch{return 'GPT 暂时不可用，未重试。普通聊天仍可使用本地模型。'}
+    const reply=await this.gpt.respond(text,cloud,now)
+    if(reply!==undefined) return reply
+    if(dm&&/^本地[：:]/.test(text)){
+      text=text.slice(3).trim()
+      if(!text) return '请在「本地：」后面写上你的问题。'
     }
+    if(dm && text==='我的授权编号'&&this.cfg.grantId) return '当前私聊授权编号 #'+this.cfg.grantId+'。'
     if(dm && text==='清空上下文'){
       this.turns=[]
       return '已清空近期对话。主动保存的临时记录仍可通过「我的记录」查看。'

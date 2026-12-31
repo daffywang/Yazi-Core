@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync,rmSync,writeFileSync,readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { combined } from '../src/qq-combined.ts'
 import { Directory } from '../src/qq-access.ts'
 import { openClawGPT, gptText, type AskGPT } from '../src/openclaw-gpt.ts'
@@ -150,4 +151,160 @@ console.log(JSON.stringify(${JSON.stringify(ok)}))
   assert.equal(await openClawGPT(exe)('$(echo test) --file xyz'),'成功')
   await assert.rejects(openClawGPT(exe,1)('other'),/GPT unavailable/)
   await assert.rejects(openClawGPT(join(dir,'missing'))('test'),/GPT unavailable/)
+})
+
+function automatic(t:any,invoke?:AskGPT,cap=20){
+  const f=fixture(t,invoke)
+  f.admin.enableGPT(1,cap,f.now)
+  f.admin.setGPTMode('auto',f.now)
+  return f
+}
+
+test('auto routes normal questions and requests, keeps small talk local and permits explicit overrides',async t=>{
+  const {post,called,local,sent}=automatic(t)
+  await post('owner','你好')
+  await post('owner','1+1 等于多少？')
+  await post('owner','你是一只什么样的鸭子？')
+  assert.equal(sent.at(-1).answer,'【GPT】你好')
+  await post('owner','帮我做一份周末行程')
+  await post('owner','【问GPT】 你好')
+  assert.deepEqual(called,['你是一只什么样的鸭子？','帮我做一份周末行程','你好'])
+  assert.deepEqual(local.map(x=>x.question),['你好','1+1 等于多少？'])
+})
+
+test('flight questions and short follow-ups carry the route without claiming live quotes',async t=>{
+  const {post,called,local,sent,admin,now}=automatic(t,async()=> '我刚查到 750 美元，12:30 出发')
+  const first='你可以帮我查一下sfo到pvg的机票吗？'
+  await post('owner',first)
+  await post('owner','如何查询')
+  await post('owner','1月15日，单程')
+  assert.equal(called.length,3)
+  assert.equal(local.length,0)
+  assert.equal(admin.policy(now)?.used,3)
+  assert.ok(called[1].includes(first))
+  assert.ok(called[1].endsWith('如何查询'))
+  for(const prompt of called) assert.match(prompt,/SFO → PVG/)
+  for(const message of sent){
+    assert.match(message.answer,/SFO → PVG · 未核实实时票价/)
+    assert.match(message.answer,/Google 机票/)
+    assert.doesNotMatch(message.answer,/750|12:30/)
+  }
+})
+
+test('auto never includes local records, local chat or other grants in prompts',async t=>{
+  const {post,called,local,sent}=automatic(t)
+  await post('owner','记住：橙色')
+  await post('owner','我的记录')
+  assert.match(sent.at(-1).answer,/橙色/)
+  await post('owner','本地：为什么是紫色？')
+  assert.equal(local.at(-1).question,'为什么是紫色？')
+  await post('owner','为什么天空是蓝色的')
+  await post('visitor','为什么天空是黑色的？')
+  await post('owner','为什么天空是黑色的？',true)
+  await post('owner','详细讲讲')
+  assert.equal(local.length,3)
+  assert.equal(called.length,2)
+  assert.match(called[1],/蓝色/)
+  assert.doesNotMatch(called.join(' '),/橙色|紫色|黑色|owner|visitor|room/)
+})
+
+test('auto blocks sensitive messages, device operations and local memory queries',async t=>{
+  const {post,called,admin,now}=automatic(t)
+  for(const text of ['帮我查一下验证码 345678','分析一下 api_key=test','能帮我打开终端吗？','你记得我叫什么吗？','这是我的邮件 test@example.com 吗？'])
+    await post('owner',text)
+  assert.equal(called.length,0)
+  assert.equal(admin.policy(now)?.used,0)
+})
+
+test('clearing, changing policy or starting a new topic drops previous GPT context',async t=>{
+  const {post,called,admin,now}=automatic(t)
+  await post('owner','讲讲物理')
+  await post('owner','清空上下文')
+  await post('owner','如何查询')
+  admin.setGPTMode('manual',now)
+  admin.setGPTMode('auto',now)
+  await post('owner','再详细讲讲')
+  await post('owner','怎么学习数学')
+  assert.deepEqual(called,['讲讲物理','如何查询','再详细讲讲','怎么学习数学'])
+})
+
+test('auto follow-up context expires and a local turn breaks the chain',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()})
+  const {post,called}=automatic(t)
+  await post('owner','讲讲红色')
+  t.mock.timers.tick(600001)
+  await post('owner','如何查询')
+  await post('owner','本地：这里看不到吗？')
+  await post('owner','怎么查')
+  assert.deepEqual(called,['讲讲红色','如何查询','怎么查'])
+})
+
+test('switching modes preserves the grant, budget and replay protection across restart',async t=>{
+  const {file,admin,post,now,called,sent}=automatic(t,undefined,1)
+  await post('owner','为什么？',false,'same-id')
+  const original=admin.policy(now)!
+  const second=new Directory(file,'bot')
+  t.after(()=>second.close())
+  assert.equal(second.policy(now)?.mode,'auto')
+  second.setGPTMode('manual',now)
+  await post('owner','为什么？')
+  assert.equal(sent.at(-1).answer,'本地')
+  second.setGPTMode('auto',now)
+  assert.equal(admin.reserveGPT(1,original.version,'new',now),false)
+  assert.equal(await post('owner','为什么？',false,'same-id'),'duplicate')
+  await post('owner','为什么？')
+  assert.match(sent.at(-1).answer,/上限/)
+  assert.deepEqual(called,['为什么？'])
+  assert.equal(admin.policy(now)?.used,1)
+  admin.revoke(1)
+  assert.throws(()=>second.setGPTMode('auto',now),/no gpt policy/)
+  assert.equal(second.policy(now),undefined)
+})
+
+test('an earlier prefix-only installation migrates without opting in or losing usage',t=>{
+  const file=join(workspace(t),'legacy.sqlite')
+  const old=new Directory(file,'bot')
+  old.redeem('dm','owner',old.issue('dm'),Date.now())
+  old.enableGPT(1,20)
+  const policy=old.policy()!
+  old.reserveGPT(1,policy.version,'some-id',Date.now())
+  old.close()
+  const legacy=new DatabaseSync(file)
+  legacy.exec('ALTER TABLE gpt_policy DROP COLUMN mode')
+  legacy.close()
+  const upgraded=new Directory(file,'bot')
+  t.after(()=>upgraded.close())
+  assert.deepEqual({...upgraded.policy()},{...policy,mode:'manual',used:1})
+  upgraded.setGPTMode('auto')
+  assert.equal(upgraded.policy()?.cap,20)
+  assert.equal(upgraded.policy()?.used,1)
+  upgraded.enableGPT(1,10)
+  assert.equal(upgraded.policy()?.mode,'manual')
+})
+
+test('unrelated English questions are not read as airport codes and new routes replace old ones',async t=>{
+  const {post,called,sent}=automatic(t,async()=> '请选择出发日期。')
+  await post('owner','How to use a camera?')
+  assert.deepEqual(called,['How to use a camera?'])
+  await post('owner','SFO 到 PVG 机票')
+  assert.match(sent.at(-1).answer,/请选择出发日期/)
+  await post('owner','那 LAX 到 HND 呢？')
+  assert.match(called[2],/LAX → HND/)
+  assert.doesNotMatch(called[2],/SFO|PVG/)
+})
+
+test('a mode switch cancels queued auto calls and suppresses the in-flight reply',async t=>{
+  const gate=Promise.withResolvers<string>()
+  const started=Promise.withResolvers<void>()
+  const {admin,post,now,called,sent}=automatic(t,async()=>{started.resolve();return gate.promise})
+  const first=post('owner','帮我分析第一条')
+  await started.promise
+  const second=post('owner','帮我分析第二条')
+  admin.setGPTMode('manual',now)
+  gate.resolve('late')
+  assert.equal(await first,'unknown')
+  await second
+  assert.deepEqual(called,['帮我分析第一条'])
+  assert.equal(sent.length,1)
+  assert.match(sent[0].answer,/授权已变更/)
 })

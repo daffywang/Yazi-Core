@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
 
 export type Kind='dm'|'group'
+export type GPTMode='manual'|'auto'
 type Grant={id:number,kind:Kind,created:number}
 const hash=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
@@ -17,6 +18,7 @@ export class Directory {
       PRAGMA busy_timeout=3000;
       PRAGMA secure_delete=ON;
       PRAGMA foreign_keys=ON;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS grants (
         id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT NOT NULL, kind TEXT NOT NULL,
         peer TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(app,kind,peer)
@@ -25,7 +27,8 @@ export class Directory {
       CREATE TABLE IF NOT EXISTS gpt_policy (
         version INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT NOT NULL UNIQUE,
         grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
-        cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 100), since INTEGER NOT NULL
+        cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 100), since INTEGER NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'manual' CHECK(mode IN ('manual','auto'))
       );
       CREATE TABLE IF NOT EXISTS gpt_calls (
         app TEXT NOT NULL, digest TEXT PRIMARY KEY, at INTEGER NOT NULL
@@ -35,6 +38,10 @@ export class Directory {
         app TEXT NOT NULL,kind TEXT NOT NULL, digest TEXT PRIMARY KEY, expires INTEGER NOT NULL
       );
     `)
+    // An existing prefix-only grant must never silently start forwarding messages.
+    if(!this.db.prepare('PRAGMA table_info(gpt_policy)').all().some(c=>c.name==='mode'))
+      this.db.exec("ALTER TABLE gpt_policy ADD COLUMN mode TEXT NOT NULL DEFAULT 'manual' CHECK(mode IN ('manual','auto'))")
+    this.db.exec('COMMIT')
   }
   close(){this.db.close()}
   list(){
@@ -56,11 +63,17 @@ export class Directory {
   disableGPT(){
     this.db.prepare('DELETE FROM gpt_policy WHERE app=?').run(this.app)
   }
+  setGPTMode(mode:GPTMode,now=Date.now()){
+    // A fresh version invalidates queued requests. The rolling budget is app-wide.
+    const change=this.db.prepare(`INSERT OR REPLACE INTO gpt_policy(app,grant_id,cap,since,mode)
+      SELECT app,grant_id,cap,?,? FROM gpt_policy WHERE app=?`).run(now,mode,this.app)
+    if(!change.changes) throw Error('no gpt policy')
+  }
   policy(now=Date.now()){
-    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,
+    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,mode,
       (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS used
       FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,this.app) as
-      {version:number,id:number,cap:number,since:number,used:number}|undefined
+      {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number}|undefined
   }
   // Check the current grant, version, replay key and rolling budget in a single write.
   reserveGPT(id:number,version:number,message:string,now:number){

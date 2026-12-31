@@ -20,7 +20,7 @@ export function gptText(raw:string){
   return answer
 }
 
-// No agent, chat history, desktop tools, command evaluation or credentials from QQ.
+// No agent, local memory, desktop tools, command evaluation or credentials from QQ.
 // The executable and profile are local choices. Prompt text only travels on stdin.
 export function openClawGPT(executable=binary,timeout=55000):AskGPT{
   return question=>new Promise((resolve,reject)=>{
@@ -28,7 +28,7 @@ export function openClawGPT(executable=binary,timeout=55000):AskGPT{
       '--model','openai/'+gptModel,'--prompt-stdin','--json']
     const prompt=[
       '你是鸭仔，一只小傲娇的黑色小鸭，偶尔说「Nie～」。直接用自然中文回答这一个问题，最多 500 字。',
-      '你没有联网检索、聊天记录、文件或设备权限。不要声称已查询实时资料或执行操作。不要展示推理过程。',
+      '只根据本次提供的问题和背景作答。你没有联网检索、文件或设备权限。不要声称已查询实时资料或执行操作。不要展示推理过程。',
       '问题：'+question
     ].join('\n')
     const fail=()=>reject(Error('GPT unavailable'))

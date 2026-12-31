@@ -1,5 +1,6 @@
 import { Core, type Model } from './core.ts'
 import { directEvent, qqEvent } from './qq.ts'
+import type { Cloud } from './gpt-route.ts'
 import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
 import { Directory, type Kind } from './qq-access.ts'
@@ -79,14 +80,17 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt}:Options
       // Snapshot permission at receipt. A queued message cannot inherit a later grant.
       const policy=dm&&access&&gpt?access.policy(now):undefined
       let forwarded=false
-      const cloud:AskGPT|undefined=policy&&policy.id===grant.id&&gpt&&
-        stamp>=Math.floor(policy.since/1000)*1000?async question=>{
-          if(closed||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
-            return '消息已过期或授权已变更，未调用 GPT。'
-          if(!directory.reserveGPT(grant.id,policy.version,event.id,clock()))
-            return '已达到使用上限或消息重复，未再次调用 GPT。'
-          forwarded=true
-          return '【GPT】'+await gpt(question)
+      const cloud:Cloud|undefined=policy&&policy.id===grant.id&&gpt&&
+        stamp>=Math.floor(policy.since/1000)*1000?{
+          version:policy.version,mode:policy.mode,
+          ask:async question=>{
+            if(closed||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
+              return {notice:'消息已过期或授权已变更，未调用 GPT。'}
+            if(!directory.reserveGPT(grant.id,policy.version,event.id,clock()))
+              return {notice:'已达到使用上限或消息重复，未再次调用 GPT。'}
+            forwarded=true
+            return {answer:await gpt(question)}
+          }
         }:undefined
       const reply=async (answer:string)=>{
         if(closed||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id)

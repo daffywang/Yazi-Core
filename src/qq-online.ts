@@ -92,6 +92,13 @@ function invite(access:Directory,kind:Kind){
   console.log('绑定 '+code)
 }
 
+function showGPT(access:Directory){
+  const policy=access.policy()
+  if(!policy) return console.log('QQ 的 GPT 调用已关闭。')
+  const mode=policy.mode==='auto'?'自动模式':'手动模式'
+  console.log('GPT 仅私聊 #'+policy.id+' · '+mode+' · 过去 24 小时已用 '+policy.used+'/'+policy.cap+' 次')
+}
+
 async function main(){
   if(process.platform!=='darwin') throw Error('platform')
   process.umask(0o077)
@@ -128,7 +135,15 @@ async function main(){
       try{accessSync(binary,constants.X_OK)}catch{throw Error('missing claw')}
       access.enableGPT(id,cap)
       console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。')
-      console.log('在自己的私聊发「问GPT 你的问题」。问题会发给 OpenAI，不附带本地记忆。')
+      console.log('当前为手动模式。发「问GPT 你的问题」，或用 '+script+'--gpt-auto 开启自动调用。')
+      return
+    }
+    if(command==='--gpt-auto'||command==='--gpt-manual'){
+      const auto=command==='--gpt-auto'
+      if(auto) try{accessSync(binary,constants.X_OK)}catch{throw Error('missing claw')}
+      access.setGPTMode(auto?'auto':'manual')
+      showGPT(access)
+      console.log(auto?'提问会自动发给 OpenAI，追问可附带近期 GPT 上文。发「本地：问题」可只在本机回答。':'仅明确使用「问GPT」等前缀才会调用云端。')
       return
     }
     if(command==='--gpt-off'){
@@ -154,8 +169,7 @@ async function main(){
     }
     const grants=access.list()
     for(const g of grants) console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
-    const policy=access.policy()
-    console.log(policy?'GPT 仅私聊 #'+policy.id+' · 过去 24 小时已用 '+policy.used+'/'+policy.cap+' 次':'QQ 的 GPT 调用已关闭。')
+    showGPT(access)
     if(first){
       if(!grants.some(g=>g.kind==='dm')) invite(access,'dm')
       if(!grants.some(g=>g.kind==='group')) invite(access,'group')
@@ -169,6 +183,7 @@ const errors:Record<string,string>={
   platform:'请在 Mac 上运行。',running:'后台正在运行，请先运行 '+script+'--stop。',
   stopped:'请先运行 '+script+'--online。',grant:'授权编号不存在，请先查看 --status。',
   'gpt grant':'请提供已绑定的私聊编号和 1 到 100 的调用上限。群聊不能启用个人 GPT。',
+  'no gpt policy':'请先核对「我的授权编号」，再用 '+script+'--gpt-on 私聊编号 24小时次数 授权本人的私聊。',
   'missing claw':'未找到 ~/.openclaw/bin/openclaw，请检查安装位置。',
   'group already paired':'已有一个群，请先查看 --status 并撤销旧群授权。',
   selection:'扫码未完成，请检查网络并只选择自己的一个机器人。',
