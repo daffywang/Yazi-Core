@@ -1,9 +1,10 @@
 import { Core, type Model } from './core.ts'
 import { directEvent, qqEvent } from './qq.ts'
+import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
 import { Directory, type Kind } from './qq-access.ts'
 
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory}
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,gpt?:AskGPT}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -23,7 +24,7 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now,access}:Options){
+export function combined({app,model,path,send,clock=Date.now,access,gpt}:Options){
   const directory=access??new Directory(':memory:',app)
   const run=sharedModel(model,clock)
   type Peer={core:Core,active:number,removed:boolean}
@@ -71,18 +72,32 @@ export function combined({app,model,path,send,clock=Date.now,access}:Options){
       if(stamp<Math.floor(grant.created/1000)*1000||/^绑定(?:\s|$)/.test(text)||/[DG]-[0-9a-f]{12}/i.test(text)) return 'ignored'
       let peer=peers.get(grant.id)
       if(!peer){
-        const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,groups:group?[id]:[],rememberTurns:!!dm,model:run})
+        const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run})
         peer={core,active:0,removed:false}
         peers.set(grant.id,peer)
       }
+      // Snapshot permission at receipt. A queued message cannot inherit a later grant.
+      const policy=dm&&access&&gpt?access.policy(now):undefined
+      let forwarded=false
+      const cloud:AskGPT|undefined=policy&&policy.id===grant.id&&gpt&&
+        stamp>=Math.floor(policy.since/1000)*1000?async question=>{
+          if(closed||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
+            return '消息已过期或授权已变更，未调用 GPT。'
+          if(!directory.reserveGPT(grant.id,policy.version,event.id,clock()))
+            return '已达到使用上限或消息重复，未再次调用 GPT。'
+          forwarded=true
+          return '【GPT】'+await gpt(question)
+        }:undefined
       const reply=async (answer:string)=>{
         if(closed||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id)
           throw Error('expired reply')
+        if(forwarded&&directory.policy(clock())?.version!==policy?.version)
+          throw Error('GPT permission changed')
         await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
       }
       peer.active++
       try{
-        return await (dm?peer.core.direct(dm,reply):peer.core.handle(group!,reply))
+        return await (dm?peer.core.direct(dm,reply,cloud):peer.core.handle(group!,reply))
       }finally{
         peer.active--
         if(peer.removed&&!peer.active) peer.core.close()

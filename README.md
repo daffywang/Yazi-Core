@@ -33,6 +33,25 @@ bash scripts/mac-qq.sh --online
 - 机器人凭据保存在登录钥匙串。授权库 `~/Library/Application Support/YaziQQ/access.sqlite` 保存按机器人隔离的标识摘要、授权时间及短期邀请码摘要。状态文件只记录状态和时间。私聊历史与临时记录仅在内存中，进程重启会清空。已明确保存的群约定和去重信息沿用本机 `groups.sqlite`。撤销或清除配对不会删除群约定，也不会清除 QQ 平台数据。
 - 下方的 `--both`、`--dm` 和默认单群命令仍是临时测试模式，独立于常驻授权。不要在同一机器人上并行运行两种模式。
 
+## 在本人的 QQ 私聊里按需使用 GPT
+
+这是常驻模式的可选功能，默认关闭。QQ 消息仍由 Yazi Core 接收和回复。个人 GPT 只能授权给一条已配对的私聊。请勿把个人订阅授权给其他用户或群。无需给 OpenClaw 配置 QQ 渠道。
+
+1. 使用 `~/.openclaw/bin/openclaw` 下的 OpenClaw CLI。先在自己的 Mac 用 `~/.openclaw/bin/openclaw --profile yazi models auth login --provider openai --method siwc` 完成[个人 ChatGPT 授权](https://docs.openclaw.ai/providers/openai/setup)。确认这个专用配置使用预期账号，避免添加其他付费凭据。已完成授权的用户跳过本步。
+2. 单独验证 `~/.openclaw/bin/openclaw --profile yazi infer model run --local --model openai/gpt-6.3-astra --prompt "你好"`。测试会使用账号额度。该配置的 OpenClaw Gateway 需保持停止，QQ 的常驻服务独立运行。
+3. 旧版本升级后必须重新加载 QQ 服务。运行 `bash scripts/mac-qq.sh --stop`，然后执行 `git pull --ff-only` 和 `bash scripts/mac-qq.sh --online`。停止会清空私聊的临时上下文，已保存的配对仍保留。
+4. 在自己的 QQ 私聊发送「我的授权编号」，与 `bash scripts/mac-qq.sh --status` 中的私聊编号核对。下例仅适用于本人的编号为 1 且希望限制为每 24 小时 20 次的情况。
+
+```sh
+bash scripts/mac-qq.sh --gpt-on 1 20
+```
+
+- 私聊发「问GPT 用一句话解释为什么天空是蓝色的」。成功的回答以「【GPT】」开头。也支持「/gpt 问题」或「GPT：问题」。只有这些显式前缀会请求云端。其他普通对话继续用本地模型。其他私聊和群聊均不能调用此功能。
+- 只向 OpenClaw 的单次推理命令传递固定角色提示和本次问题，不附带本地记忆、前文、授权编号或 QQ 标识。单次答复不加入本地对话历史。新问题需要自己补足必要背景。已知敏感格式会被拦截，保护并不完备，请勿输入私人资料或密钥。QQ、OpenClaw 和模型服务商各自的数据处理规则仍适用。
+- 本次接入仅提供文字推理，无联网检索、实时票价、浏览器、Shell、文件读取或其他工具。命令由本机发起，GPT 在云端推理。若超时或输出异常，程序提示失败，不把错误详情发给用户，不自动重试或改用本地模型冒充云端回答。
+- 上限可选 1 至 100，按过去 24 小时的调用尝试次数滚动统计，不是令牌数或服务商额度。失败也占一次。配对数据库保存云端授权、调用时间和消息摘要用于防重及限额，不保存问题和答案。重新开启或重启不会重置计数。
+- `bash scripts/mac-qq.sh --status` 查看当前权限和用量。`bash scripts/mac-qq.sh --gpt-off` 立即关闭新调用并阻止尚未发送的云端回复。已经提交给云端的请求无法撤回。撤销私聊授权会一并移除其 GPT 权限。关闭此功能不会退出 OpenClaw 账号。
+
 ## 用 OpenClaw 单独检查本地 Qwen
 
 可选步骤。适合已安装 OpenClaw CLI、Node.js 24 和本机 Ollama 的 Mac。用 `ollama list` 确认已有 `qwen3:4b`。无需重新绑定 QQ 或登录云端账号。
@@ -43,7 +62,7 @@ bash scripts/mac-openclaw.sh
 
 先检查单一数字回答，再检查简短的中文问候。需要自己提问时，运行 `bash scripts/mac-openclaw.sh --ask` 并输入一行文字。两种方式都调用 OpenClaw 的本地 `infer model run`，向本机 Ollama 传递 JSON 格式要求，只取通过校验的 `reply`。遇到已知分析标记、格式错误或不完整的 JSON 会报错，不会从原文中猜测答案。格式检查无法识别所有不合适的内容。
 
-脚本每次单独创建临时配置和状态目录，正常退出时清理。不会改写现有 OpenClaw 配置、注册自动启动或接管 QQ。直接运行原来的 OpenClaw 命令不会应用这里的格式检查。QQ 仍通过本地 Ollama 直接回答。此步骤没有启用联网搜索。
+脚本每次单独创建临时配置和状态目录，正常退出时清理。不会改写现有 OpenClaw 配置、注册自动启动或接管 QQ。直接运行原来的 OpenClaw 命令不会应用这里的格式检查。本次测试不改变 QQ 的模型选择，也不启用联网搜索。
 
 ## MacBook Pro · 群聊和多人私聊临时测试
 
@@ -112,7 +131,7 @@ npm run chat
 ## 运行边界
 
 - src/qq.ts 转换已认证的群 @ 及 C2C 事件。QQ 临时测试入口见 src/qq-live.ts，后台入口见 src/qq-online.ts。默认演示不会连接 QQ。集成前请读 [接入检查](docs/integration.md)。
-- 每分钟每个群 20 次、每个成员 5 次，单进程串行处理，最多 10 个待处理任务。排队超过 25 秒不再启动推理，模型请求另设 25 秒超时。模型地址固定为本机 11434，禁止重定向。无工具执行或云端回退。
+- 每分钟每个群 20 次、每个成员 5 次，单进程串行处理，最多 10 个待处理任务。排队超过 25 秒不再启动推理，模型请求另设 25 秒超时。模型地址固定为本机 11434，禁止重定向。普通聊天不执行工具，不自动回退到云端。可选的显式 GPT 请求独立限时 55 秒。
 - 仅显式保存的群约定持久化，最多发送本群最近 10 条给模型。敏感词检查仅作提示，不能可靠识别全部隐私。不要保存个人资料或凭据。
 - 同一群内的同一消息 ID 七天内最多尝试发送一次。私聊仅在本次运行期间去重，最长七天。发送状态不明或进程在登记后异常退出时，可能漏答。当前适合单机开发测试。
 

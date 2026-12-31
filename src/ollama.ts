@@ -45,7 +45,11 @@ export function finalReply(payload:unknown):string {
   let answer
   try {answer=JSON.parse(content)} catch {throw new InvalidReply()}
   if(typeof answer?.reply!=='string'||Object.keys(answer).length!==1) throw new InvalidReply()
-  const reply=answer.reply.trim()
+  return visibleReply(answer.reply)
+}
+
+export function visibleReply(text:string){
+  const reply=text.trim()
   if(!reply||reply.length>1800||
     /<\/?(?:think(?:ing)?|analysis|reasoning)\b|<\|(?:im_start|im_end|channel)\|>|"(?:question|facts|reply)"\s*:/i.test(reply)||
     /(?:用户(?:的)?(?:消息|输入|问题|请求)(?:是|为|[：:])|作为鸭仔[，, ]*我(?:需要|应该)|根据系统(?:提示|要求)|(?:思考过程|内部分析|系统提示词|回复策略)[：:])/u.test(reply)||

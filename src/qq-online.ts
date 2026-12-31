@@ -1,11 +1,12 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { realpathSync } from 'node:fs'
+import { accessSync,constants,realpathSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
 import { qrConnect } from '@tencent-connect/qqbot-connector'
 import { ready,ollama } from './ollama.ts'
 import { qqProfile } from './qq-profile.ts'
+import { binary, openClawGPT } from './openclaw-gpt.ts'
 import { combined } from './qq-combined.ts'
 import { Directory, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
@@ -23,7 +24,7 @@ function openOllama(){
 }
 
 export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq')){
-  const hub=combined({app:bot.appId,access,model,path:join(storage,'groups.sqlite'),
+  const hub=combined({app:bot.appId,access,model,gpt:openClawGPT(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
   let generation=0
@@ -122,6 +123,19 @@ async function main(){
       console.log('已清除本机 QQ 授权、配对和未用邀请码。群约定仍保留。')
       return
     }
+    if(command==='--gpt-on'){
+      const id=Number(process.argv[3]),cap=Number(process.argv[4])
+      try{accessSync(binary,constants.X_OK)}catch{throw Error('missing claw')}
+      access.enableGPT(id,cap)
+      console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。')
+      console.log('在自己的私聊发「问GPT 你的问题」。问题会发给 OpenAI，不附带本地记忆。')
+      return
+    }
+    if(command==='--gpt-off'){
+      access.disableGPT()
+      console.log('已关闭 QQ 的 GPT 调用。配对和本地聊天不受影响。')
+      return
+    }
     if(command==='--revoke'){
       const id=Number(process.argv[3])
       if(!Number.isSafeInteger(id)||id<=0||!access.revoke(id)) throw Error('grant')
@@ -140,6 +154,8 @@ async function main(){
     }
     const grants=access.list()
     for(const g of grants) console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
+    const policy=access.policy()
+    console.log(policy?'GPT 仅私聊 #'+policy.id+' · 过去 24 小时已用 '+policy.used+'/'+policy.cap+' 次':'QQ 的 GPT 调用已关闭。')
     if(first){
       if(!grants.some(g=>g.kind==='dm')) invite(access,'dm')
       if(!grants.some(g=>g.kind==='group')) invite(access,'group')
@@ -152,6 +168,8 @@ async function main(){
 const errors:Record<string,string>={
   platform:'请在 Mac 上运行。',running:'后台正在运行，请先运行 '+script+'--stop。',
   stopped:'请先运行 '+script+'--online。',grant:'授权编号不存在，请先查看 --status。',
+  'gpt grant':'请提供已绑定的私聊编号和 1 到 100 的调用上限。群聊不能启用个人 GPT。',
+  'missing claw':'未找到 ~/.openclaw/bin/openclaw，请检查安装位置。',
   'group already paired':'已有一个群，请先查看 --status 并撤销旧群授权。',
   selection:'扫码未完成，请检查网络并只选择自己的一个机器人。',
   'wrong bot':'机器人与原授权不同，已取消。',unlinked:'本机尚未保存 QQ 凭据。请运行 '+script+'--online。',
