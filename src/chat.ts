@@ -4,15 +4,18 @@ import { join } from 'node:path'
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { Core } from './core.ts'
+import { qqProfile } from './qq-profile.ts'
 import { ready, modelName, ollama } from './ollama.ts'
 
 process.umask(0o077)
-const available=await ready().catch(()=>false)
+const selected=process.argv.includes('--doctor') && process.argv.includes('--qq')
+  ? qqProfile.model : modelName
+const available=await ready(selected).catch(()=>false)
 if(!available) {
-  console.error('请启动本机 Ollama，检查 11434 端口，并确认已下载 '+modelName)
+  console.error('请启动本机 Ollama，检查 11434 端口，并确认已下载 '+selected)
   process.exitCode=1
 } else if(process.argv.includes('--doctor')) {
-  console.log('已发现本地模型 '+modelName)
+  console.log('已发现本地模型 '+selected)
 } else {
   const dir=join(process.env.YAZI_DATA_DIR || homedir(),'.yazi-cli')
   mkdirSync(dir,{recursive:true,mode:0o700})

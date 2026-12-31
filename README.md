@@ -7,7 +7,7 @@ A local-first group assistant prototype for Node.js 24. TypeScript runs directly
 使用腾讯官方 SDK 和本机 Ollama。仅适用于已获得群 @ 权限、允许 WebSocket 接收的 QQ 机器人。不要同时运行绑定同一机器人的 OpenClaw 实例。此路径不使用 App 中继或付费 API。
 
 1. 安装 [Node.js 24](https://nodejs.org/en/download) 和 [Ollama](https://ollama.com/download/mac)。打开 Ollama。用 Mac 终端进入本项目目录，执行 `bash scripts/mac-qq.sh`。
-2. 脚本检查依赖、按需询问是否下载模型、安装锁定依赖并运行测试，完成一次真实本机推理后才显示扫码入口。QQ 模式使用 8192 上下文，预热最多 180 秒，每 15 秒显示进度。预热与群聊均请求保留模型 15 分钟。若预热超时，请运行 `ollama ps` 检查本地加载状态。只用自己的 QQ 扫码，选择一个机器人。账号凭据只在本次进程中使用。
+2. 脚本检查依赖、按需询问是否下载模型、安装锁定依赖并运行测试，完成一次真实本机推理后才显示扫码入口。QQ 启动脚本在 8 GB 及以下内存默认选 qwen3:4b（4096 上下文、最多输出 192 个 token），其余默认选 qwen3:8b（8192 上下文、最多输出 384 个 token）。如要继续使用已下载的 8B，可运行 `YAZI_QQ_MODEL=qwen3:8b bash scripts/mac-qq.sh`。不删除已有模型。预热最多 180 秒，每 15 秒显示进度。预热与群聊均请求保留模型 15 分钟。若预热超时，请运行 `ollama ps` 检查本地加载状态。只用自己的 QQ 扫码，选择一个机器人。账号凭据只在本次进程中使用。
 3. 确保机器人已加入获准的测试群。终端提示连接后，在该群通过 QQ 的 @ 菜单选中机器人，空格后输入终端显示的“绑定 随机码”。十分钟内第一个正确配对的群获得本次会话权限。切勿将二维码或配对码发给他人。终端显示已绑定后，再 @ 机器人发送“你好”。普通消息、私聊、其他群和过期消息会被忽略。
 4. Mac 需保持联网、开盖、终端运行。Ctrl+C 停止。重新启动须重新扫码和绑定。常规消息不写入聊天历史，显式群约定和去重元数据保存在本机 ~/Library/Application Support/YaziQQ/groups.sqlite，未加密。使用虚构测试数据。切换设备前先停止原进程。
 

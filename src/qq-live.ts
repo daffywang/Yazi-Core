@@ -5,11 +5,12 @@ import { join } from 'node:path'
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
 import { qrConnect } from '@tencent-connect/qqbot-connector'
 import { session } from './qq-session.ts'
+import { qqProfile } from './qq-profile.ts'
 import { ready,ollama } from './ollama.ts'
 
 process.umask(0o077)
 async function main(){
-  if(!await ready().catch(()=>false)) throw Error('model')
+  if(!await ready(qqProfile.model).catch(()=>false)) throw Error('model')
   const dir=join(homedir(),'Library','Application Support','YaziQQ')
   mkdirSync(dir,{recursive:true,mode:0o700})
   if(!lstatSync(dir).isDirectory()) throw Error('directory')
@@ -51,7 +52,7 @@ async function main(){
   try{await bot.start()}finally{clearTimeout(timer);active?.close()}
 }
 main().catch(e=>{
-  console.error(e?.message==='model'?'未检测到本机 qwen3:8b，请先运行 Mac 启动脚本。':
+  console.error(e?.message==='model'?'未检测到本机 '+qqProfile.model+'，请先运行 Mac 启动脚本。':
     '连接失败。请检查网络、QQ 扫码授权、机器人消息接收模式和群权限，只选择一个机器人。')
   process.exitCode=1
 })

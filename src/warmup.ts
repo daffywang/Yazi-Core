@@ -1,4 +1,5 @@
-import { modelName, qqContext } from './ollama.ts'
+import { qqProfile } from './qq-profile.ts'
+const {model:modelName,context:qqContext}=qqProfile
 
 const start=Date.now()
 const seconds=()=>Math.floor((Date.now()-start)/1000)
@@ -24,7 +25,7 @@ try{
   }else{
     const result=await response.json()
     if(typeof result.message?.content!=='string'||!result.message.content.trim()){
-      console.error('Ollama 未返回有效文字，请尝试 ollama run qwen3:8b "你好"。')
+      console.error('Ollama 未返回有效文字，请尝试 ollama run '+modelName+' "你好"。')
       process.exitCode=1
     }else console.log('本地预热完成，用时 '+seconds()+' 秒。')
   }

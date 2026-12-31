@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { ollama, qqContext } from '../src/ollama.ts'
+import { qqProfile } from '../src/qq-profile.ts'
+import { ollama } from '../src/ollama.ts'
 
 function run(code:string){
   return spawnSync(process.execPath,['--input-type=module','-e',`
@@ -15,13 +16,13 @@ test('QQ probe uses a short generation and the same model settings as chat',asyn
   assert.equal(r.status,0)
   const probe=JSON.parse(r.stdout.split('\n')[1])
   assert.equal(probe.options.num_predict,8)
-  assert.equal(probe.options.num_ctx,qqContext)
+  assert.equal(probe.options.num_ctx,qqProfile.context)
   const model=ollama(async(_,init)=>{
     const chat=JSON.parse(String(init.body))
     assert.equal(chat.options.num_ctx,probe.options.num_ctx)
     assert.equal(chat.model,probe.model)
     assert.equal(chat.keep_alive,probe.keep_alive)
-    assert.equal(chat.options.num_predict,384)
+    assert.equal(chat.options.num_predict,qqProfile.predict)
     return Response.json({message:{content:'OK'}})
   },'qq')
   assert.equal(await model({facts:[],question:'你好'}),'OK')

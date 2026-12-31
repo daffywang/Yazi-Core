@@ -61,14 +61,18 @@ if ! ollama list >/dev/null 2>&1; then
   for i in {1..30}; do ollama list >/dev/null 2>&1 && break; sleep 1; done
 fi
 ollama list >/dev/null
-if ! ollama show qwen3:8b >/dev/null 2>&1; then
-  read -r -p '首次下载 qwen3:8b 约 5.2 GB，继续？[y/N] ' answer
+selection=$(node --input-type=module -e 'import {qqProfile as p} from "./src/qq-profile.ts"; console.log(p.model,p.context,p.size)')
+read -r YAZI_QQ_MODEL context size <<< "$selection"
+export YAZI_QQ_MODEL
+echo "QQ 模型 $YAZI_QQ_MODEL · 上下文 $context"
+if ! ollama show "$YAZI_QQ_MODEL" >/dev/null 2>&1; then
+  read -r -p "首次下载 $YAZI_QQ_MODEL 约 $size，继续？[y/N] " answer
   [[ "$answer" == y || "$answer" == Y ]] || exit 1
-  ollama pull qwen3:8b
+  ollama pull "$YAZI_QQ_MODEL"
 fi
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
-npm run doctor
+npm run doctor -- --qq
 node src/warmup.ts
 echo '请保持窗口打开，按 Ctrl+C 停止。'
 exec caffeinate -i node src/qq-live.ts
