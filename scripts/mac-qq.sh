@@ -66,7 +66,7 @@ read -r YAZI_QQ_MODEL context size <<< "$selection"
 export YAZI_QQ_MODEL
 echo "QQ 模型 $YAZI_QQ_MODEL · 上下文 $context"
 if ! ollama show "$YAZI_QQ_MODEL" >/dev/null 2>&1; then
-  read -r -p "首次下载 $YAZI_QQ_MODEL 约 $size，继续？[y/N] " answer
+  read -r -p "首次下载 ${YAZI_QQ_MODEL} 约 ${size}，继续？[y/N] " answer
   [[ "$answer" == y || "$answer" == Y ]] || exit 1
   ollama pull "$YAZI_QQ_MODEL"
 fi
