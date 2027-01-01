@@ -2,7 +2,7 @@
 
 A local-first group assistant prototype for Node.js 24. TypeScript runs directly in Node. No dependency installation, external accounts or credentials required for the demo.
 
-## v4.1 · QQ 关机接管、相册备份和跨窗口记忆
+## v4.1.1 · QQ 关机接管、相册备份和跨窗口记忆
 
 已配对 Mac 的升级入口。使用前先确认原云备份已启用、恢复密钥已单独保存、群成员已核对、本人私聊已关联。未安装相册时，将私有的 `Yazi-4.0.html` 或原 ZIP 放到「下载」。已装好相册可以直接运行。
 
@@ -11,8 +11,8 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-v41.sh
 ```
 
 1. 脚本先从本机加密并推送快照，对照 D1、R2，再在独立内存数据库恢复演练。确认两行都显示「历史记忆 71 条」。旧版后台会暂时停下，备份后以新版重启。同步失败时也会尝试恢复原连接方式。已绑定但关闭了云备份的用户可以先用 `bash scripts/mac-qq.sh --cloud-on` 重新开启。
-2. [Cloudflare 令牌](https://dash.cloudflare.com/profile/api-tokens)仅限备用服务所属账户的 Workers Scripts 编辑权限。准备账户 ID 和短期令牌，只在本机系统弹窗输入。脚本校验账户子域后从 Mac 登录钥匙串读取机器人凭据，用一次批量操作设置 `QQ_APP_SECRET` 和 `YAZI_ROOMS`，不发送备份恢复密钥。令牌不会写入项目，完成设置后可撤销。若已完成回调验证且服务身份吻合则跳过配置。
-3. 先打开 [QQ 开放平台](https://q.qq.com/)，确认同一机器人支持 Webhook 并拥有单聊、群 @ 和普通群消息事件。根据脚本提示停止直连，再将自动复制的地址粘贴至回调设置。验证通过后回到终端继续。不要同时运行 QQ 直连和 Webhook。若首次验证中断，可用 `bash scripts/mac-qq.sh --handoff-url` 再次复制地址，验证通过后运行 `bash scripts/mac-v41.sh --resume`。若平台不支持回调，请勿切换。确认平台仍为直连后可用 `--online` 恢复。
+2. 打开 [QQ 机器人管理后台](https://q.qq.com/#/apps?tab=1)，选鸭仔，找到「开发设置 → 事件订阅与回调」。暂时保持原连接。按脚本提示回车。已登记的 Mac 用原备份设备密钥签名，将钥匙串里的 QQ 机器人凭据和授权范围通过 HTTPS 交给指定备用 Worker，服务用独立密钥加密保存。无需填写 Cloudflare 账户 ID 或令牌，不会上传备份恢复密钥。仅未开启设备配对的旧部署保留手工设置流程。
+3. 回调地址已复制后，确认可切换再按回车停止直连。在 [回调配置](https://q.qq.com/qqbot/#/developer/webhook-setting) 选择 Webhook，粘贴到「请求地址」。确保 https:// 只出现一次，保留完整路径。接收事件选择部分接收，勾选单聊 `C2C_MESSAGE_CREATE`、群 @ `GROUP_AT_MESSAGE_CREATE` 和有权限时的普通群消息 `GROUP_MESSAGE_CREATE`。保存并等验证通过后回到终端继续。不要公开回调地址或同时运行直连和 Webhook。可用 `bash scripts/mac-qq.sh --handoff-url` 重新复制地址，验证通过后用 `bash scripts/mac-v41.sh --resume` 继续。若平台不支持回调，请勿切换。确认平台仍为直连后可用 `--online` 恢复。
 4. 先在私聊和群聊各问一次。用 `bash scripts/mac-qq.sh --stop` 模拟关机，手机私聊问一件旧事、群里叫鸭仔并追问。随后运行 `bash scripts/mac-qq.sh --standby-status`，核对两路的**新时间**及「云端回复已获 QQ 接受」。用 `bash scripts/mac-qq.sh --online` 恢复本机，确认「跨渠道记忆」同步成功、待写回归零和每条消息只收到一次回复。最后再做实际关机验证。
 
 ### 能力及可见范围
@@ -22,9 +22,9 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-v41.sh
 - 关机仍能回忆依靠另一份精简检索副本。启用新版自动接管后，备用 Worker 可在运行时解密，包含允许检索的相册片段和按人区分的自动经历、偏好。不会将原始来源、证据、手动笔记、标为保密的自动记忆或恢复密钥传入该副本。查到的相册原文不会作为模型提示。用户发来的普通聊天仍可能由 Workers AI 处理。停用云备份不会停用接管。
 - 云端离线期间提取的经历、偏好和暂停指令加密排队，回连后写回本机，持久去重并在下轮加密备份中保存。同步仅在 Mac 可联网时发生，未同步的本机变更不能影响离线服务。单次工作副本交换限 8 MiB，超过时保留原副本并报告失败。应用本地记忆无条数限制。
 - 用 `bash scripts/mac-qq.sh --life-web` 打开本机小屋。网页与本人 QQ 私聊读写同一人物的记忆并共用近期相册追问。可查询「我的自动记忆」和「查群聊回忆 大阪」。单条经历的「群聊回忆权限」允许已核对群友在群聊和关联私聊中唤起这段内容。群里的所有人均能看到已发送的回复。默认关闭，收回后等待同步成功，无法撤回已发消息。独立 HTML 仍是离线快照，原生 iPhone 测试工程尚未接入。
-- 停用接管前检查待写回为零。先在 QQ 关闭回调，执行 `bash scripts/mac-qq.sh --stop && bash scripts/mac-qq.sh --handoff-off` 并确认旧配置与值班记忆清除成功。再移除备用服务上的两个 Secret，恢复原投递方式，运行 `bash scripts/mac-qq.sh --online`。请勿在写回完成前移除凭据。备份与工作副本分开管理。
+- 停用接管前检查待写回为零。先在 QQ 关闭回调，执行 `bash scripts/mac-qq.sh --stop && bash scripts/mac-qq.sh --handoff-off` 并确认旧配置与值班记忆清除成功。设备签名版保留原设备授权，清除云端 QQ 凭据和授权范围。仅旧式手工部署需再移除 QQ_APP_SECRET 和 YAZI_ROOMS。恢复原投递方式，运行 `bash scripts/mac-qq.sh --online`。请勿在写回完成前移除凭据。备份与工作副本分开管理。
 
-下方各版本章节为历史记录，涉及相册备份、网页记忆和备用服务时以 v4.1 为准。
+下方各版本章节为历史记录，涉及相册备份、网页记忆和备用服务时以 v4.1.1 为准。
 
 ## v4.0 · 鸭仔小屋与私人相册
 

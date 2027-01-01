@@ -107,5 +107,11 @@ export function client(secret:string,transport:typeof fetch=fetch){
     }
     return open(result.join(''),head)
   }
-  return {pub,seal,open,sealFile,openFile,request,upload,download}
+  // Separate purpose and fixed endpoint. The device private key never leaves the Keychain-backed client.
+  function signPair(body:string,now=Date.now()){
+    const stamp=String(now)
+    const bytes=Buffer.from(['yazi-qq-standby/device-enrollment/v1',stamp,sha(body)].join('\n'))
+    return {'x-yazi-time':stamp,'x-yazi-signature':sign(null,bytes,key).toString('base64url')}
+  }
+  return {pub,seal,open,sealFile,openFile,request,upload,download,signPair}
 }

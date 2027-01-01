@@ -570,3 +570,37 @@ test('4.1 both directions retain the selected album thread across a handoff with
   assert.match(dm.plan('当时还有谁？','follow',at+1)!.run(),/师傅猫/)
   assert.equal(d.memorySummary(1).total,0)
 })
+
+test('4.1.1 original backup device activates standby with no operator token and can recover the callback',async t=>{
+  const {device,wire}=setup(t),d=device()
+  prepare41(d)
+  const {createPublicKey,verify}=await import('node:crypto')
+  const publicKey=createPublicKey({format:'der',type:'spki',key:Buffer.concat([
+    Buffer.from('302a300506032b6570032100','hex'),Buffer.from(wire.pub,'base64url')])})
+  const creds={appId:'demo',appSecret:'synthetic-test-secret'}
+  let route='',count=0
+  const request:typeof fetch=async(input,init)=>{
+    const req=new Request(input,init)
+    assert.equal(req.redirect,'error')
+    assert.equal(new URL(req.url).hostname,'yazi-qq-standby.yazi-studio-6d7e87.workers.dev')
+    if(req.url.endsWith('/health'))return Response.json({service:'yazi-qq-standby',version:'4.1.1',
+      devicePairing:true,configured:!!route})
+    if(req.url.endsWith('/inspect'))return Response.json({pairedRoute:route,memory:{ready:false},callback:false})
+    assert.ok(req.url.endsWith('/pair-mac'))
+    const body=await req.text()
+    const sig=Buffer.from(req.headers.get('x-yazi-signature')!,'base64url')
+    const stamp=req.headers.get('x-yazi-time')!
+    assert.ok(verify(null,Buffer.from(['yazi-qq-standby/device-enrollment/v1',stamp,sha(body)].join('\n')),publicKey,sig))
+    assert.equal(JSON.parse(body).QQ_APP_SECRET,creds.appSecret)
+    assert.ok(!body.includes(wire.pub)&&!body.includes('蓝风铃'))
+    route=JSON.parse(JSON.parse(body).YAZI_ROOMS).route
+    count++
+    return new Response(null,{status:204})
+  }
+  const ask=()=>{throw Error('Unexpected token request')}
+  await assert.rejects(provision(d,creds,ask,request),/pair-key/)
+  const url=await provision(d,creds,ask,request,wire.signPair)
+  assert.ok(url?.endsWith('/qq/'+route))
+  assert.equal(await provision(d,creds,ask,request,wire.signPair),url)
+  assert.equal(count,1)
+})

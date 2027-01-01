@@ -20,6 +20,11 @@ function useKey(store:Keys,cloud:MemoryCloud,create=false){
   }
   return wire
 }
+export function signStandby(store:Keys,cloud:MemoryCloud,body:string){
+  const wire=useKey(store,cloud)
+  if(!cloud.state()?.at||cloud.state()?.pub!==wire.pub)throw Error('pair-key')
+  return wire.signPair(body)
+}
 export function cloudStatus(cloud:MemoryCloud){
   const s=cloud.state()
   const status=s?.enabled?'开启':'关闭'

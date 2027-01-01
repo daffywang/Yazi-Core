@@ -1,7 +1,7 @@
 {
   "private": true,
   "type": "module",
-  "scripts": {"test": "vitest run"},
+  "scripts": {"test": "vitest run && vitest run --config pair.config.mjs"},
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.13.2",
     "vitest": "4.1.12"

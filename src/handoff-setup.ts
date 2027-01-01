@@ -11,19 +11,34 @@ function input(label:string){
     {encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
 }
 
-// Credentials only travel to Cloudflare's official API. Refuse a mismatched
-// account even when the token could edit an identically named worker there.
-export async function provision(access:Directory,creds:Credentials,ask=input,request=fetch){
+// Pair only with the pinned Worker using the approved Mac. The legacy API
+// flow checks the account subdomain before writing any credentials.
+export async function provision(access:Directory,creds:Credentials,ask=input,request=fetch,
+  sign?:(body:string)=>Record<string,string>){
   const policy={...access.standbyPolicy(creds.appId),auto:true,memory:true}
   if(!policy.group?.members.length||!policy.role)throw Error('handoff-link')
   const ready=await request(standbyURL+'/health',{redirect:'error',signal:AbortSignal.timeout(12000)})
   if(!ready.ok)throw Error('standby-status')
   const state=await ready.json()
-  if(state.service!==worker||state.version!=='4.1')throw Error('standby-status')
+  if(state.service!==worker||!['4.1','4.1.1'].includes(state.version))throw Error('standby-status')
   if(state.configured){
     const check=await inspectRelay(creds,access,request)
     if(!check.revoked&&check.memory&&check.callback)return
+    if(!check.revoked&&check.memory&&state.devicePairing&&/^[0-9a-f]{32}$/.test(check.pairedRoute))
+      return standbyURL+'/qq/'+check.pairedRoute
     if(!check.revoked)throw Error('handoff-exists')
+  }
+  if(state.devicePairing===true){
+    if(!sign)throw Error('pair-key')
+    const body=JSON.stringify({QQ_APP_SECRET:creds.appSecret,YAZI_ROOMS:JSON.stringify(policy)})
+    const res=await request(standbyURL+'/pair-mac',{method:'POST',redirect:'error',body,
+      signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...sign(body)}})
+    if(res.status===401)throw Error('pair-key')
+    if(res.status===409)throw Error('handoff-exists')
+    if(res.status!==204)throw Error('pair-setup')
+    const check=await inspectRelay(creds,access,request)
+    if(check.pairedRoute!==policy.route||check.revoked||!check.memory)throw Error('pair-setup')
+    return standbyURL+'/qq/'+policy.route
   }
   const account=ask('输入 Cloudflare 账户 ID（32 位），只在本机输入。')
   if(!/^[a-f0-9]{32}$/.test(account))throw Error('cf-setup')

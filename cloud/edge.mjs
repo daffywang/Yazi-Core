@@ -1,3 +1,5 @@
+import { managed,resolved,forgetPair } from './mac-pair.mjs'
+import { createHash } from 'node:crypto'
 import { StandbyMemory } from './continuity.mjs'
 import { DurableObject } from 'cloudflare:workers'
 import { configuration,deliver } from './standby.mjs'
@@ -12,6 +14,20 @@ export class QQCoordinator extends DurableObject {
   revoked=false
   constructor(ctx,env){
     super(ctx,env)
+    if(managed(env)){
+      ctx.blockConcurrencyWhile(async()=>{
+        const active=await resolved(env)
+        const p=configuration(active)
+        if(!p)return
+        const name=createHash('sha256').update(JSON.stringify(['router',p.appId,p.route])).digest('hex')
+        if(!ctx.id.equals(env.HUB.idFromName(name)))return
+        this.#setup(active)
+      })
+    }else this.#setup(env)
+  }
+  #setup(env){
+    const ctx=this.ctx
+    this.active=env
     const p=configuration(env)
     this.policy=p
     if(p?.memory)this.memory=new StandbyMemory(ctx.storage,env.QQ_APP_SECRET,p)
@@ -47,6 +63,7 @@ export class QQCoordinator extends DurableObject {
     for(const mac of this.ctx.getWebSockets('mac'))mac.close(1008,'policy changed')
     this.memory?.clear()
     this.ctx.storage.sql.exec('DELETE FROM turns')
+    if(this.active)await forgetPair(this.active)
   }
   async webSocketMessage(ws,data){
     if(this.revoked||!this.ctx.getTags(ws).includes('mac'))return
@@ -65,13 +82,12 @@ export class QQCoordinator extends DurableObject {
       if(result==='mac')this.sessions.clear(msg.bucket)
       if(result!=='offline')return result
       if(await this.ctx.storage.get('revoked'))return 'denied'
-      return deliver(this.env,this.policy,msg,fetch,this.sessions,()=>this.revoked,this.memory)
+      return deliver(this.active,this.policy,msg,fetch,this.sessions,()=>this.revoked,this.memory)
     })
   }
   async alarm(){
     if(this.sessions)await this.sessions.schedule()
     else if(this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='turns'").toArray().length)
-      this.memory?.clear()
-    this.ctx.storage.sql.exec('DELETE FROM turns')
+      this.ctx.storage.sql.exec('DELETE FROM turns')
   }
 }

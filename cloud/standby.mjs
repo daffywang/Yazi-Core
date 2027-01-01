@@ -1,3 +1,4 @@
+import { enroll,managed,resolved } from './mac-pair.mjs'
 import { addressedByName } from '../src/group-attention.ts'
 import { currentReply, dialogStop, humanDirected } from '../src/dialogue.ts'
 import { authenticate,policyDigest,retirement,inspection,continuity } from '../src/relay-auth.ts'
@@ -134,9 +135,12 @@ export async function deliver(env,p,msg,transport,sessions,revoked=()=>false,mem
 }
 export async function handle(req,env,ctx,transport=fetch){
   const url=new URL(req.url)
+  if(url.pathname==='/pair-mac')return enroll(req,env,configuration)
+  const paired=managed(env)
+  if(paired)env=await resolved(env)
   const p=configuration(env)
   const room=p?.auto&&env.HUB?env.HUB.getByName(hash('router',p.appId,p.route)):undefined
-  if(req.method==='GET'&&url.pathname==='/health') return json({service:'yazi-qq-standby',version:'4.1',configured:!!p,automatic:!!room})
+  if(req.method==='GET'&&url.pathname==='/health') return json({service:'yazi-qq-standby',version:'4.1.1',...(paired?{devicePairing:true}:{}),configured:!!p,automatic:!!room})
   if(p?.auto&&!room)return json({},503)
   const inspect=url.pathname==='/inspect'&&req.method==='POST'
   const retire=url.pathname==='/retire'&&req.method==='POST'
@@ -169,7 +173,8 @@ export async function handle(req,env,ctx,transport=fetch){
         const [outcome,ms]=last.state.split(':')
         return {at:last.at,outcome,ms:Number(ms)}
       }
-      return json({...await room.health(),dm:await recent(false),group:await recent(true)})
+      return json({...await room.health(),dm:await recent(false),group:await recent(true),
+        ...(paired?{pairedRoute:p.route}:{})})
     }
     if(retire){await room.revoke();return new Response(null,{status:204})}
     return room.fetch(req)

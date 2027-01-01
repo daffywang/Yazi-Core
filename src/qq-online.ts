@@ -3,7 +3,7 @@ import { chooseBook } from './lifetime-store.ts'
 import { lifeStats } from './lifetime.ts'
 import {policyDigest} from './relay-auth.ts'
 import {openRelay,standbyURL,policyChanged,retireRelay,diagnose,inspectRelay} from './qq-relay.ts'
-import { cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
+import { signStandby,cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
 import { execFileSync, spawn } from 'node:child_process'
@@ -25,7 +25,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v4.1'
+const release='鸭仔 v4.1.1'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -316,7 +316,8 @@ async function main(){
     if(command==='--handoff-prepare'){
       if(!process.stdin.isTTY)throw Error('standby-config')
       const {provision}=await import('./handoff-setup.ts')
-      const url=await provision(access,creds)
+      const keys=new Entry(label,'memory-v2-'+creds.appId)
+      const url=await provision(access,creds,undefined,fetch,body=>signStandby(keys,access.cloud,body))
       if(!url){
         console.log('云端配置与本机一致，已验证回调。')
         return
@@ -324,7 +325,7 @@ async function main(){
       const pending=new Entry(label,'standby-url-'+creds.appId)
       pending.setPassword(url)
       execFileSync('/usr/bin/pbcopy',[],{input:url,stdio:['pipe','ignore','ignore']})
-      console.log('已配置两个 Secret。回调地址已复制到剪贴板。只粘贴到 QQ 机器人管理后台。')
+      console.log('已核对备用服务和机器人配置。回调地址已复制到剪贴板。只粘贴到 QQ 机器人管理后台。')
       return
     }
     if(command==='--handoff-url'){
@@ -562,6 +563,8 @@ const errors:Record<string,string>={
   'handoff-identity':'本机和云端的授权或时钟不一致，请检查系统时间及接管配置。',
   'handoff-link':'需要已核对的群成员及关联私聊。请先检查 --status。',
   'cf-setup':'未能确认配置。请核对账户 ID、Workers Scripts 编辑权限和备用服务所属账户。不要分享令牌。',
+  'pair-key':'设备授权未通过。请检查本机时间、钥匙串和原云备份设备身份。不要重建密钥。',
+  'pair-setup':'未能核实设备绑定。请再运行 --handoff-prepare 核对。不要重置密钥。',
   'handoff-exists':'已有未验证的接管配置。请用 --handoff-url 取回上次的地址，在 QQ 平台完成验证。',
   'standby-data':'跨渠道数据未通过校验或超过 8 MiB，未确认的回写会保留。请检查 --standby-status。',
   'standby-identity':'身份映射已改变，跨渠道同步已停止。',
