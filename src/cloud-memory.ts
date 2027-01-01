@@ -1,3 +1,4 @@
+import { archiveBook,restoreBook, type ArchivedBook } from './book-backup.ts'
 import { BackupProgress } from './backup-progress.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { client,sha,type Head } from './cloud-wire.ts'
@@ -14,7 +15,7 @@ type RecordSet=Omit<Scope,'id'>&{
   notes:{id:number,member:string,kind:string,subject:string,body:string,at:number,hidden:number}[]
   manual:{id:number,body:string}[]
 }
-type Snapshot={format:2,app:string,rooms:RecordSet[]}
+type Snapshot={format:2|3,app:string,rooms:RecordSet[],album?:ArchivedBook}
 type Wire=ReturnType<typeof client>
 export const problems:Record<string,string>={
   file:'无法读取或创建恢复文件，请检查路径、权限和文件大小。导出不会覆盖同名文件',
@@ -49,12 +50,17 @@ export class MemoryCloud{
     this.progress=new BackupProgress(db,app)
     // Only memory changes trigger compression; timing counters, ephemeral
     // messages, watches and graph updates must not churn the cloud archive.
-    for(const table of ['grants','friend_notes','friends','group_cast','note_privacy','sharing_denied','personal_notes']){
+    for(const table of ['grants','friend_notes','friends','group_cast','note_privacy','sharing_denied','personal_notes','private_book','book_escrow','book_share']){
       for(const op of ['insert','update','delete']) db.exec(`CREATE TRIGGER IF NOT EXISTS dirty_${table}_${op} AFTER ${op} ON ${table}
         BEGIN UPDATE memory_generation SET version=version+1 WHERE id=1; END;`)
     }
   }
   state(){return this.db.prepare('SELECT * FROM cloud_state WHERE app=?').get(this.app) as State|undefined}
+  albumStatus(){
+    const album=archiveBook(this.db,this.app),st=this.state()
+    if(album)return {total:album.rows.length,pending:!!this.db.prepare('SELECT 1 FROM book_escrow b JOIN grants g ON b.dm=g.id WHERE g.app=?').get(this.app),
+      synced:!!st?.at&&st.generation===this.generation()&&!st.error}
+  }
   uploadStatus(){return this.progress.status()}
   graphReady(){return !!this.db.prepare('SELECT 1 FROM topic_graph WHERE version=?').get(vocabulary)}
   private generation(){return Number(this.db.prepare('SELECT version FROM memory_generation WHERE id=1').get()!.version)}
@@ -79,7 +85,8 @@ export class MemoryCloud{
         FROM friend_notes n LEFT JOIN note_privacy p ON n.id=p.id WHERE n.grant_id=? ORDER BY n.id`).all(id),
       manual:db.prepare('SELECT id,body FROM personal_notes WHERE owner=? ORDER BY id').all(id)
     })) as RecordSet[]
-    return {format:2,app:this.app,rooms}
+    const album=archiveBook(db,this.app)
+    return album?{format:3,app:this.app,rooms,album}:{format:2,app:this.app,rooms}
   }
   private transaction<T>(work:()=>T){
     this.db.exec('BEGIN IMMEDIATE')
@@ -90,9 +97,9 @@ export class MemoryCloud{
     const snap=JSON.parse(data) as Snapshot,db=this.db
     this.transaction(()=>{
       const current=this.snapshot(),rooms=this.rooms()
-      if(snap.format!==2||snap.app!==this.app||!rooms.length||snap.rooms.length!==rooms.length||
+      if(snap.format!==(snap.album?3:2)||snap.app!==this.app||!rooms.length||snap.rooms.length!==rooms.length||
         rooms.some(({peer,kind},i)=>snap.rooms[i]?.peer!==peer||snap.rooms[i]?.kind!==kind)) throw Error('scope')
-      const empty=current.rooms.every(r=>!(r.notes.length||r.manual.length||r.friends.length||r.contacts.length))
+      const empty=!current.album&&current.rooms.every(r=>!(r.notes.length||r.manual.length||r.friends.length||r.contacts.length))
       const live=this.state()
       if('offlinePub' in source){
         if(live&&live.pub!==source.offlinePub)throw Error('keychain')
@@ -107,6 +114,8 @@ export class MemoryCloud{
       // Rebuild a matching installation only. Never revive grants, pairing
       // codes, pending claims, DM links, GPT settings or watch permissions.
       for(const {id} of rooms){
+        db.prepare('DELETE FROM private_book WHERE dm=?').run(id)
+        db.prepare('DELETE FROM book_escrow WHERE dm=?').run(id)
         db.prepare('DELETE FROM friend_notes WHERE grant_id=?').run(id)
         db.prepare('DELETE FROM personal_notes WHERE owner=?').run(id)
       }
@@ -144,6 +153,7 @@ export class MemoryCloud{
         for(const p of room.manual)
           db.prepare('INSERT INTO personal_notes(id,owner,body) VALUES(?,?,?)').run(p.id,id,p.body)
       }
+      if(snap.album)restoreBook(db,this.app,snap.album)
       if(JSON.stringify(this.snapshot())!==data) throw Error('integrity')
       if('head' in source)this.mark(source.state,source.head,sha(data),this.generation())
     })
@@ -182,7 +192,8 @@ export class MemoryCloud{
       if(db.prepare('PRAGMA quick_check').get()?.quick_check!=='ok'||db.prepare('PRAGMA foreign_key_check').get())
         throw Error('integrity')
       const count=(table:'friend_notes'|'personal_notes'|'group_cast')=>Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)
-      return {ok:true as const,notes:count('friend_notes'),manual:count('personal_notes'),contacts:count('group_cast')}
+      const life=archiveBook(db,this.app)?.rows.length
+      return {ok:true as const,...(life?{life}:{}),notes:count('friend_notes'),manual:count('personal_notes'),contacts:count('group_cast')}
     }finally{scratch.close()}
   }
   async exportFile(wire:Wire){

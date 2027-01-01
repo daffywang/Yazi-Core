@@ -26,6 +26,8 @@ export function cloudStatus(cloud:MemoryCloud){
   const saved=s?.at?' · 已同步版本 '+s.rev+' · '+new Date(s.at).toLocaleString():' · 尚无已验证的本机同步'
   console.log('语义回忆 · '+themes.length+' 组主题 · '+(cloud.graphReady()?'Vectorize 主题图已同步':'内置 Vectorize 主题图')+' · 人物关系随已保存的经历更新')
   console.log('Cloudflare 加密备份 · '+status+saved+(s?.error?' · '+(problems[s.error]??'待检查'):''))
+  const book=cloud.albumStatus()
+  if(book)console.log('历史相册 · '+book.total+' 条 · '+(book.synced?'已纳入加密快照':'待同步')+(book.pending?' · 待本人重新关联解锁':''))
   const p=cloud.uploadStatus()
   if(p)console.log('  备份版本 '+p.rev+' · 已确认 '+p.next+'/'+p.total+' 段 · '+
     (p.resumable?'中断后可续传':'续传窗口已过，下次从头上传'))
@@ -107,7 +109,7 @@ export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,ru
       const {rev,d1,r2}=await cloud.drill(wire)
       console.log('版本 '+rev+' 恢复演练 · 独立内存数据库 · 本机和云端资料未改动')
       const report=(name:string,result:typeof d1)=>console.log(name+' · '+(result.ok?
-        '恢复通过 · 自动记忆 '+result.notes+' 条 · 手动记忆 '+result.manual+' 条 · 角色档案 '+result.contacts+' 个':
+        '恢复通过 · 自动记忆 '+result.notes+' 条 · 手动记忆 '+result.manual+' 条 · 角色档案 '+result.contacts+' 个 · 历史记忆 '+(result.life??0)+' 条':
         '演练失败 · '+problems[result.error]))
       report('D1',d1)
       report('R2',r2)

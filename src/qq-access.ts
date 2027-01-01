@@ -1,4 +1,5 @@
-import {initBook,installBook,operatorBook,type Book} from './lifetime-store.ts'
+import {initContinuity, projection, applyChanges, type Delta} from './continuity.ts'
+import {owner,shareScene,sharedScenes,initBook,installBook,operatorBook,type Book} from './lifetime-store.ts'
 import { VoiceTurns } from './voice.ts'
 import type { QueueStatus } from './group-queue.ts'
 import { paths, reasons, type Path, type Reason } from './reply-reasons.ts'
@@ -105,11 +106,41 @@ export class Directory {
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN drawing INTEGER NOT NULL DEFAULT 0')
     initFriends(this.db)
     initBook(this.db)
+    initContinuity(this.db)
     this.personal=new Personal(this.db,this.app)
     this.cloud=new MemoryCloud(this.db,this.app)
     this.db.exec('COMMIT')
   }
   installLife(book:Book,replace=false){return installBook(this.db,this.app,book,replace)}
+  webMemory(key:string){
+    const sync=(question:string)=>{
+      const o=owner(this.db,this.app)
+      if(!o||this.life()?.key!==key)throw Error('life-link')
+      const friend=new Friend(this.db,Number(o.dm),String(o.sender),false,this.voice)
+      const now=Date.now(),event='web-'+randomBytes(16).toString('hex')
+      const plan=friend.plan(question,event,now)
+      // The private web session has no authority to edit QQ grants, links or settings.
+      if(plan&&['manage','intro'].includes(plan.kind)&&!/^(?:查(?:询|看|找)?(?:群聊)?回忆|(?:我的|查看)(?:自动记忆|共同回忆)|群聊回忆)/.test(question))return {answer:'账号和记忆管理请在你自己的 QQ 私聊里操作。',hints:[]}
+      if(plan&&(!plan.valid||plan.valid())){
+        const answer=plan.run()
+        if(plan.valid&&!plan.valid())throw Error('life-link')
+        plan.sent?.()
+        return {answer,hints:[]}
+      }
+      const hints=friend.hints(question)
+      const revision=friend.revision()
+      return {hints,commit:()=>{
+        if(this.life()?.key!==key)throw Error('life-link')
+        friend.observe(question,event,now,revision)
+      }}
+    }
+    return Object.assign(sync,{share:(id:string,allow?:boolean)=>{
+      if(allow!==undefined)shareScene(this.db,this.app,key,id,allow)
+      const o=owner(this.db,this.app)
+      if(!o||this.life()?.key!==key)throw Error('life-link')
+      return sharedScenes(this.db,Number(o.room)).some(row=>row.id===id)
+    }})
+  }
   life(remove=false){return operatorBook(this.db,this.app,remove)}
   close(){this.voice.close();this.db.close()}
   list(){
@@ -282,6 +313,26 @@ export class Directory {
       (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS searches
       FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,hash(this.app,'search'),now-86400000,this.app) as
       {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number,unlimited:number,vision:number,drawing:number}|undefined
+  }
+  relayState(){return this.db.prepare('SELECT * FROM standby_state WHERE app=?').get(this.app)}
+  markRelay(failed=false){
+    if(this.relayed())this.db.prepare('INSERT OR REPLACE INTO standby_state VALUES(?,?,?)').run(this.app,Date.now(),Number(failed))
+  }
+  workingCopy(changes:Delta[]=[]){
+    const grant=this.policy()
+    if(!grant)throw Error('standby-identity')
+    applyChanges(this.db,grant,this.voice,changes)
+    this.db.exec('BEGIN')
+    try{
+      const out=projection(this.db,grant)
+      this.db.exec('COMMIT')
+      return out
+    }finally{if(this.db.isTransaction)this.db.exec('ROLLBACK')}
+  }
+  relayGeneration(){
+    const version=this.db.prepare('SELECT version FROM memory_generation WHERE id=1').get()!.version
+    const focus=this.db.prepare('SELECT max(at) AS recent FROM book_focus').get()!.recent
+    return version+'-'+focus
   }
   relayDigest(){return this.db.prepare('SELECT digest FROM qq_relay WHERE app=?').get(this.app)?.digest as string|undefined}
   relayed(){return !!this.relayDigest()}

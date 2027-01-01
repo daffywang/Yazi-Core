@@ -98,16 +98,40 @@ export function chooseBook(input?:string,dir=join(homedir(),'Downloads')){
   return styled[0]??books[0]
 }
 
-// Outside the v2 sync tables. Revoking the verified link also removes the
+// Stored separately from ordinary notes. Revoking the verified link also removes the
 // imported copy. A new member with the same display name cannot inherit it.
 export function initBook(db:DatabaseSync){
   db.exec(`CREATE TABLE IF NOT EXISTS private_book(
     dm INTEGER PRIMARY KEY REFERENCES linked_dm(dm) ON DELETE CASCADE,
     sender TEXT NOT NULL, member TEXT NOT NULL, room INTEGER NOT NULL,
     digest TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL
-  )`)
+  );
+  CREATE TABLE IF NOT EXISTS book_share(
+    dm INTEGER NOT NULL REFERENCES private_book(dm) ON DELETE CASCADE,
+    scene TEXT NOT NULL, PRIMARY KEY(dm,scene)
+  );
+  CREATE TABLE IF NOT EXISTS book_focus(
+    dm INTEGER PRIMARY KEY REFERENCES private_book(dm) ON DELETE CASCADE,
+    key TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS book_escrow(
+    dm INTEGER PRIMARY KEY, sender TEXT NOT NULL, member TEXT NOT NULL, room INTEGER NOT NULL,
+    digest TEXT NOT NULL,data TEXT NOT NULL,updated INTEGER NOT NULL,
+    FOREIGN KEY(dm,sender) REFERENCES friends(grant_id,member) ON DELETE CASCADE,
+    FOREIGN KEY(room,member) REFERENCES group_cast(grant_id,member) ON DELETE CASCADE ON UPDATE CASCADE
+  );
+  CREATE TRIGGER IF NOT EXISTS discard_book_before_reassignment BEFORE UPDATE OF member ON group_cast
+  WHEN OLD.member IS NOT NEW.member BEGIN
+    DELETE FROM book_escrow WHERE room=OLD.grant_id AND member=OLD.member;
+  END;
+  CREATE TRIGGER IF NOT EXISTS unlock_restored_book AFTER UPDATE OF ticket ON linked_dm
+  WHEN OLD.ticket IS NOT NULL AND NEW.ticket IS NULL AND NEW.role='蛤蟆子' BEGIN
+    INSERT INTO private_book SELECT * FROM book_escrow WHERE dm=NEW.dm AND sender=NEW.sender
+      AND room=NEW.room AND member=NEW.member;
+    DELETE FROM book_escrow WHERE dm=NEW.dm AND sender=NEW.sender AND room=NEW.room AND member=NEW.member;
+  END;`)
 }
-function owner(db:DatabaseSync,app:string){
+export function owner(db:DatabaseSync,app:string){
   return db.prepare(`SELECT l.dm,l.sender,l.member,l.room FROM linked_dm l
     JOIN grants d ON d.id=l.dm AND d.kind='dm'
     JOIN grants g ON g.id=l.room AND g.kind='group' AND g.app=d.app
@@ -119,6 +143,7 @@ export function installBook(db:DatabaseSync,app:string,book:Book,replace=false){
   try{
     const o=owner(db,app)
     if(!o)throw Error('life-link')
+    if(db.prepare('SELECT 1 FROM book_escrow WHERE dm=?').get(o.dm))throw Error('life-link')
     const existing=db.prepare('SELECT digest FROM private_book WHERE dm=?').get(o.dm)
     const key=digest(book)
     if(existing&&existing.digest!==key&&!replace)throw Error('life-replace')
@@ -144,4 +169,25 @@ export function operatorBook(db:DatabaseSync,app:string,remove=false){
   if(!o)return
   if(remove){db.prepare('DELETE FROM private_book WHERE dm=? AND sender=?').run(o.dm,o.sender);return}
   return personalBook(db,Number(o.dm),String(o.sender))
+}
+
+// Sharing is an independent, revocable permission. It is never restored from
+// a backup. Only the owner in the local, authenticated book can change it.
+export function shareScene(db:DatabaseSync,app:string,key:string,id:string,allowed:boolean){
+  db.exec('BEGIN IMMEDIATE')
+  try{
+    const o=owner(db,app),book=operatorBook(db,app)
+    const row=book?.rows.find(r=>r.id===id)
+    if(!o||book?.key!==key||!row||!['REAL_EVENT','CANON_STORY'].includes(row.type))throw Error('life-link')
+    db.prepare(allowed?'INSERT OR IGNORE INTO book_share VALUES(?,?)':'DELETE FROM book_share WHERE dm=? AND scene=?').run(o.dm,id)
+    db.exec('COMMIT')
+  }finally{if(db.isTransaction)db.exec('ROLLBACK')}
+}
+export function sharedScenes(db:DatabaseSync,room:number){
+  const items=db.prepare(`SELECT s.dm,s.scene,b.sender FROM book_share s JOIN private_book b ON b.dm=s.dm
+    WHERE b.room=?`).all(room)
+  if(!items.length)return []
+  const book=personalBook(db,Number(items[0].dm),String(items[0].sender))
+  const ids=new Set(items.map(row=>row.scene))
+  return book?.rows.filter(r=>ids.has(r.id)).map(r=>({...r,spoken:undefined,source:'',evidence:'',links:[],cues:[],incident:''}))??[]
 }

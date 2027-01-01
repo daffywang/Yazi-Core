@@ -1,7 +1,8 @@
+import { exchange, mirror } from './relay-memory.ts'
 import { chooseBook } from './lifetime-store.ts'
 import { lifeStats } from './lifetime.ts'
 import {policyDigest} from './relay-auth.ts'
-import {openRelay,standbyURL,policyChanged,retireRelay,diagnose} from './qq-relay.ts'
+import {openRelay,standbyURL,policyChanged,retireRelay,diagnose,inspectRelay} from './qq-relay.ts'
 import { cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
@@ -24,7 +25,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v4.0'
+const release='鸭仔 v4.1'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -120,6 +121,7 @@ async function run(creds:{appId:string,appSecret:string},access:Directory){
       deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
       send:(to,answer)=>bot.sendText(to,answer)})
     let closed=false,relay:ReturnType<typeof openRelay>|undefined
+    const bridge=mirror(creds,access)
     let lastOpen=0,modelOK=true
     const quit=new AbortController()
     const stop=()=>{closed=true;quit.abort();relay?.close()}
@@ -143,6 +145,8 @@ async function run(creds:{appId:string,appSecret:string},access:Directory){
         }
         report('connecting')
         try{
+          await bridge.connect()
+          if(closed)break
           relay=openRelay(creds,access,(type,data)=>hub.receive(type,data),report)
           relay.health(modelOK)
           const connected=await relay.done
@@ -152,6 +156,7 @@ async function run(creds:{appId:string,appSecret:string},access:Directory){
       }
     }finally{
       clearInterval(timer)
+      await bridge.close()
       process.off('SIGTERM',stop)
       process.off('SIGINT',stop)
       hub.close()
@@ -266,7 +271,8 @@ async function main(){
     const digest=access.relayDigest()
     if(!digest)return
     const ok=await retireRelay(creds,digest)
-    console.log(ok?'已停用旧接管配置并清空云端短期对话。':'未能确认停用旧接管配置。请在 QQ 停止回调，并从备用 Worker 移除两个 Secret。')
+    if(!ok)throw Error('standby-status')
+    console.log('已停用旧接管配置并清空云端值班记忆和短期对话。')
   }
   try{
     if(command==='--life-install'||command==='--life-replace'){
@@ -284,7 +290,7 @@ async function main(){
       const book=access.life()
       if(!book)throw Error('life-none')
       const {openBook}=await import('./lifetime-web.ts')
-      await openBook(book,()=>access.life()?.key,sheets.load,ollama(fetch,'qq'))
+      await openBook(book,()=>access.life()?.key,sheets.load,ollama(fetch,'qq'),access.webMemory(book.key))
       return
     }
     if(command==='--why'){
@@ -307,6 +313,28 @@ async function main(){
       for(const line of await diagnose(creds,access))console.log(line)
       return
     }
+    if(command==='--handoff-prepare'){
+      if(!process.stdin.isTTY)throw Error('standby-config')
+      const {provision}=await import('./handoff-setup.ts')
+      const url=await provision(access,creds)
+      if(!url){
+        console.log('云端配置与本机一致，已验证回调。')
+        return
+      }
+      const pending=new Entry(label,'standby-url-'+creds.appId)
+      pending.setPassword(url)
+      execFileSync('/usr/bin/pbcopy',[],{input:url,stdio:['pipe','ignore','ignore']})
+      console.log('已配置两个 Secret。回调地址已复制到剪贴板。只粘贴到 QQ 机器人管理后台。')
+      return
+    }
+    if(command==='--handoff-url'){
+      if(!process.stdin.isTTY)throw Error('standby-config')
+      const url=new Entry(label,'standby-url-'+creds.appId).getPassword()
+      if(!url?.startsWith(standbyURL+'/qq/'))throw Error('handoff')
+      execFileSync('/usr/bin/pbcopy',[],{input:url,stdio:['pipe','ignore','ignore']})
+      console.log('上次配置的回调地址已复制到剪贴板。')
+      return
+    }
     if(command==='--handoff-off'){
       if(running)throw Error('running')
       if(access.relayed())await retireOld()
@@ -320,17 +348,24 @@ async function main(){
       const probe=openRelay(creds,access,async()=>{},()=>{},undefined,true)
       if(!await probe.done)throw Error('handoff')
       if(digest!==policyDigest(access.standbyPolicy(creds.appId)))throw Error('handoff')
+      const state=await inspectRelay(creds,access)
+      if(!state.callback||state.revoked)throw Error('handoff')
       access.setRelay(digest)
+      if(state.memory){
+        access.markRelay(true)
+        await exchange(creds,access,fetch,true)
+        console.log('备用服务已同步可用记忆。云端新记忆将在连接后回写。')
+      }
     }
     if(command==='--standby-config'||command==='--handoff-config'){
       if(running) throw Error('running')
       if(!process.stdin.isTTY) throw Error('standby-config')
-      const policy={...access.standbyPolicy(creds.appId),auto:command==='--handoff-config'}
+      const policy={...access.standbyPolicy(creds.appId),auto:command==='--handoff-config',memory:command==='--handoff-config'}
       execFileSync('/usr/bin/pbcopy',[],{input:JSON.stringify(policy),stdio:['pipe','ignore','ignore']})
       console.log('仅供 Cloudflare 的 YAZI_ROOMS 密文变量使用。配置已复制，含授权私聊及 '+(policy.group?.members.length??0)+' 位已核对群友。')
       console.log('在备用 Worker 单独配置 QQ_APP_SECRET。不要把密钥、配置或回调地址发到聊天。')
       console.log('QQ 回调地址 '+standbyURL+'/qq/'+policy.route)
-      console.log(policy.auto?'回调验证通过后运行 --handoff-on。云端备用问答使用 Workers AI，短期对话按人隔离，最多四轮、十分钟。':
+      console.log(policy.auto?'回调验证通过后运行 --handoff-on。云端值班将启用 Workers AI，另存加密可检索副本，供已核对身份回忆。':
         '启用后，文字问答可使用 Workers AI。切回 Mac 前先停用回调并移除备用服务密钥。')
       return
     }
@@ -487,10 +522,14 @@ async function main(){
       for(const line of access.modelSummary(g.id)) console.log('  近 24 小时 · '+line)
     }
     cloudStatus(access.cloud)
+    if(access.relayed()){
+      const sync=access.relayState()
+      console.log('跨渠道记忆 · '+(!sync?'未开启或等待连接':sync.failed?'同步异常，正在重试':'最近同步成功')+(sync?' · '+new Date(Number(sync.at)).toLocaleString():''))
+    }
     const archive=access.life()
     if(archive){
       const s=lifeStats(archive.rows)
-      console.log('私有相册 · '+s.total+' 条 · '+s.scenes+' 段经历与故事 · 仅已关联的蛤蟆子私聊和本机网页 · 不上传')
+      console.log('私有相册 · '+s.total+' 条 · '+s.scenes+' 段经历与故事 · 完整相册仅本人私聊和本机网页可读，单条经历可授权群聊回忆')
     }else console.log('私有相册 · 未启用或已暂停。')
     console.log('聊天语气 · 按已核对身份调整 · 可说「先听我说」或「照平常聊吧」')
     console.log('共同经历 · 本机按同行人查找 · 可问「我和师傅猫有哪些共同回忆？」')
@@ -521,6 +560,11 @@ const errors:Record<string,string>={
   handoff:'自动接管未连通。请确认已配置最新授权、同一 QQ 机器人密钥且平台回调验证已通过。未启动直连。',
   'standby-config':'请先停止 QQ 后台，在本机交互式终端中操作。',
   'handoff-identity':'本机和云端的授权或时钟不一致，请检查系统时间及接管配置。',
+  'handoff-link':'需要已核对的群成员及关联私聊。请先检查 --status。',
+  'cf-setup':'未能确认配置。请核对账户 ID、Workers Scripts 编辑权限和备用服务所属账户。不要分享令牌。',
+  'handoff-exists':'已有未验证的接管配置。请用 --handoff-url 取回上次的地址，在 QQ 平台完成验证。',
+  'standby-data':'跨渠道数据未通过校验或超过 8 MiB，未确认的回写会保留。请检查 --standby-status。',
+  'standby-identity':'身份映射已改变，跨渠道同步已停止。',
   'standby-status':'云端备用服务暂时无法核验。',
   'cast missing':'没有找到角色包。请先下载 Yazi-Cast-v1.7.zip，或在 --cast-install 后指定文件的完整路径。',
   'cast permission':'终端无法读取角色包。请检查下载目录的访问权限，或选择你能读取的副本。',

@@ -49,7 +49,7 @@ function home(){
  <div class="sectionHead"><h2>我们的回忆 <small>${stats.scenes} 段</small></h2><div><button data-do="refresh" class="minor">${icon('shuffle',16)} 换一组</button><button data-page="book" class="minor">全部回忆 ${icon('next',16)}</button></div></div>
  <div class="grid" id="featured">${featured()||'<p>还没有已确认的经历。</p>'}</div>
  <div class="sectionHead"><h2>我们仨</h2><button class="minor" data-page="group">认识大家 ${icon('next',16)}</button></div>${trio()}
- <footer>鸭仔小屋 &nbsp; · &nbsp; v4.0 &nbsp; · &nbsp; ${online?'本机空间':'离线珍藏版'}</footer>`
+ <footer>鸭仔小屋 &nbsp; · &nbsp; v4.1 &nbsp; · &nbsp; ${online?'本机空间':'离线珍藏版'}</footer>`
 }
 function library(){
  main.innerHTML=`<section class="library">${lead('回忆相册')}<p class="sub">${stats.total} 条确认记录 · ${stats.scenes} 段经历与故事</p>
@@ -86,14 +86,15 @@ function details(id){
  <div class="line"><span class="meta">${[labels[r.type],r.location,r.time].filter(Boolean).map(html).join(' · ')}</span>${fav(r)}</div>
  <h2>${html(r.title)}</h2><p>${html(r.event)}</p><div class="tags">${r.people.map(p=>`<button data-search="${html(p)}">${html(p)}</button>`).join('')}</div>
  <div class="source">来源 · ${html(r.source)}</div><button class="primary" data-talk="${r.id}">${icon('chat')} 和鸭仔聊这件事</button>
+ ${online&&isScene(r)?'<button class="soft" data-share="'+r.id+'">群聊回忆权限</button>':''}
  ${parts.length?'<h3>同一事件的其他片段</h3>'+parts.map(link).join(''):''}
  ${refs.length?'<h3>还记得吗</h3>'+refs.map(link).join(''):''}</div>`)
 }
 function chats(){
- main.innerHTML=`<div class="conversation"><div class="chatTop">${head(0)}<div><b>鸭仔</b><small>${online?'本机对话 · 历史相册与本地模型':'离线对话 · 只读相册问答'}</small></div><button class="minor" title="清空本页对话" aria-label="清空本页对话" data-do="empty">${icon('trash')}</button></div>
+ main.innerHTML=`<div class="conversation"><div class="chatTop">${head(0)}<div><b>鸭仔</b><small>${online?'本机对话 · 与本人 QQ 共享记忆':'离线对话 · 只读相册问答'}</small></div><button class="minor" title="清空本页对话" aria-label="清空本页对话" data-do="empty">${icon('trash')}</button></div>
  <div id="log" role="log" aria-live="polite"></div><div class="compose"><div class="chips">${suggestions().map(r=>`<button data-talk="${r.id}">${html(r.title)}</button>`).join('')}<button data-do="randomChat">换个故事</button></div>
  <form><textarea maxlength="500" rows="1" aria-label="和鸭仔讲话" placeholder="${online?'想说什么都可以…':'问问相册里的故事…'}"></textarea><button class="primary" title="发送" aria-label="发送">${icon('send',21)}</button></form>
- <small>对话仅留在当前页面，清空聊天不会删除相册。</small></div></div>`
+ <small>${online?'聊天记录仅在本页。部分偏好和经历会按本人 QQ 的自动记忆设置保存。':'对话仅留在当前页面，清空聊天不会删除相册。'}</small></div></div>`
  main.querySelector('form').onsubmit=e=>{e.preventDefault();const t=main.querySelector('textarea');if(!t.value.trim()||waiting)return;const s=t.value.trim();t.value='';ask(s);t.focus()}
  main.querySelector('textarea').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit()}}
  log()
@@ -118,7 +119,8 @@ async function ask(question,picked){
  if(known)turn.reply=q==='晚安'?'晚安，蛤蟆子。明天再聊呀，Nie～':'我在呀，蛤蟆子。今天过得怎么样？'
  else if(/^(我是谁|你知道我是谁吗|你认识我吗|你记得我是谁吗)$/.test(q))turn.reply='这本相册是给蛤蟆子的呀。你是我从小一起长大的好朋友。'
  else if(/^(你是谁|你叫什么|你叫什么名字)$/.test(q))turn.reply='我叫鸭仔，蛤蟆子是我的发小，师傅猫也是我的好朋友。'
- else if(!match&&online){
+ else if(online&&!picked){
+   match=undefined
    try{
      const r=await api('/chat',{question,history})
      if(call!==serial)return
@@ -152,6 +154,23 @@ function expire(){
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return
  const d=b.dataset
+ if(d.share){
+   const id=d.share
+   b.disabled=true
+   ;(async()=>{
+     const get=async allow=>{
+       const res=await api('/share',{id,allow})
+       if(!res.ok)throw Error()
+       return (await res.json()).allowed
+     }
+     const current=await get()
+     if(!confirm(current?'这段已允许群聊回忆。要收回权限吗？已发出的消息无法撤回。':'目前仅自己可见。允许鸭仔在已绑定的群里和已关联群友的私聊中讲这段经历吗？群里的所有人都能看到回复。'))return
+     const allowed=await get(!current)
+     b.textContent=allowed?'群聊可回忆 · 点击调整':'仅自己可见 · 点击调整'
+     toast('已更新本机权限。已开启的备用服务需等同步成功后生效。')
+   })().catch(()=>toast('权限更新失败，请重新打开小屋检查。')).finally(()=>{b.disabled=false})
+   return
+ }
  if(d.page)return go(d.page)
  if(d.id)return details(d.id)
  if(d.who!==undefined){who=Number(d.who);return go('group')}
@@ -176,7 +195,7 @@ document.addEventListener('click',e=>{
   case 'more':show+=12;results();break
   case 'empty':popup('<div class="inside"><h2>清空这次对话？</h2><p>回忆相册和收藏都会保留。</p><button class="primary" data-do="confirm">清空本页聊天</button></div>');break
   case 'confirm':serial++;lines.length=0;focus='';waiting=false;modal.close();log();break
-  case 'privacy':popup(`<div class="inside privacy">${head(0)}<h2>鸭仔小屋 v4.0</h2><p>${online?'本机版通过这台 Mac 上的模型聊天。关闭终端服务会断开连接。':'离线版不连接网络。这个文件含有私人相册全文，请妥善保存，别把它发到公开网站。'}</p><p>相册有 ${stats.total} 条确认记录。${stats.real} 条亲历和 ${stats.canon} 条定稿故事合并同一事件后，共有 ${stats.scenes} 段。插画用于标记场景，并非留存的原始照片。</p><p>当前页面不保存聊天记录。收藏在此浏览器中仅保存条目编号。</p><button class="soft" data-filter="收藏" data-do="pins">我的收藏 · ${favorites.size}</button></div>`);break
+  case 'privacy':popup(`<div class="inside privacy">${head(0)}<h2>鸭仔小屋 v4.1</h2><p>${online?'本机版与本人 QQ 共享自动记忆，开启备份会将加密相册同步到 Cloudflare。启用云端接管后，备用服务可检索精简副本。单条经历可授权群聊回忆，群内回复所有成员可见。':'离线版不连接网络。这个文件含有私人相册全文，请妥善保存，别把它发到公开网站。'}</p><p>相册有 ${stats.total} 条确认记录。${stats.real} 条亲历和 ${stats.canon} 条定稿故事合并同一事件后，共有 ${stats.scenes} 段。插画用于标记场景，并非留存的原始照片。</p><p>当前页面不保存聊天记录。收藏在此浏览器中仅保存条目编号。</p><button class="soft" data-filter="收藏" data-do="pins">我的收藏 · ${favorites.size}</button></div>`);break
  }
 })
 modal.addEventListener('click',e=>{if(e.target===modal&&e.clientX<modal.getBoundingClientRect().left||e.target===modal&&e.clientX>modal.getBoundingClientRect().right)modal.close()})

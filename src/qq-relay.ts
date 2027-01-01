@@ -99,14 +99,17 @@ export function openRelay(creds:Creds,access:Directory,receive:Receiver,update:(
 type Diagnostic={at:number,outcome:string,ms:number}
 const routes:Record<string,string>={mac:'已交给 Mac',sent:'云端回复已获 QQ 接受',denied:'已拒绝',ignored:'未接话',
   token_error:'获取 QQ 授权失败',send_error:'QQ 未接受回复',unknown:'未确认结果'}
-export async function diagnose(creds:Creds,access:Directory,request=fetch){
+export async function inspectRelay(creds:Creds,access:Directory,request=fetch){
   const digest=policyDigest(access.standbyPolicy(creds.appId))
-  const start=performance.now()
   const result=await request(standbyURL+'/inspect',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
     headers:{Authorization:'Bearer '+proof(creds.appSecret,inspection(digest))}})
   if(result.status===401)throw Error('handoff-identity')
   if(!result.ok)throw Error('standby-status')
-  const state=await result.json()
+  return result.json()
+}
+export async function diagnose(creds:Creds,access:Directory,request=fetch){
+  const start=performance.now()
+  const state=await inspectRelay(creds,access,request)
   const format=(last:Diagnostic|null)=>last?
     new Date(last.at).toLocaleString()+' · '+(Object.hasOwn(routes,last.outcome)?routes[last.outcome]:routes.unknown)+
     ' · '+(last.outcome==='mac'?'交接':'处理')+'耗时 '+Number(last.ms)+' ms':'过去 24 小时未见已处理的授权消息'
@@ -114,6 +117,7 @@ export async function diagnose(creds:Creds,access:Directory,request=fetch){
     '自动接管 · '+(state.revoked?'旧配置已停用':state.callback?'已收到平台回调验证请求':'尚未收到平台回调验证请求'),
     'Mac 通道 · '+(state.connected&&!state.revoked?'已连接':'未连接')+' · 本次诊断往返 '+Math.round(performance.now()-start)+' ms',
     '私聊 · '+format(state.dm),'群聊 · '+format(state.group),
+    ...(state.memory?['跨渠道记忆 · '+(state.memory.ready?'可用':'待首次同步')+' · 待写回 '+state.memory.waiting+' 条']:[]),
     '交给 Mac 后的实际回复结果和生成耗时请看 --status。'
   ]
 }

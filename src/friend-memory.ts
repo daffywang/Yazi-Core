@@ -1,4 +1,4 @@
-import {personalBook} from './lifetime-store.ts'
+import {personalBook,sharedScenes} from './lifetime-store.ts'
 import {recallLife} from './lifetime.ts'
 import {continuation,mergeEpisode,noSave} from './episode-merge.ts'
 import {characterFollowUp,characterAnswer} from './story-followup.ts'
@@ -59,6 +59,7 @@ const privateSuffix=/[，, ]+(?:保密|这件事保密|别告诉别人|不要告
 const code=()=>randomBytes(4).toString('hex')
 const matches=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase()
 function transaction<T>(db:DatabaseSync,fn:()=>T){
+  if(db.isTransaction)return fn()
   db.exec('BEGIN IMMEDIATE')
   try{const result=fn();db.exec('COMMIT');return result}
   finally{if(db.isTransaction) db.exec('ROLLBACK')}
@@ -104,9 +105,7 @@ export function roster(db:DatabaseSync,id:number){
   }
 }
 
-// Pointers expire with the process. Unlike automatic notes this separate
-// operator-owned book must never enter the shared conversation or cloud.
-const bookFocus=new WeakMap<DatabaseSync,Map<number,{key:string,id:string,at:number}>>()
+// Short-lived cursor across the two local processes, never backed up.
 export class Friend{
   private db:DatabaseSync
   private scope:[number,string]
@@ -124,7 +123,7 @@ export class Friend{
   }
   endStory(){
     forgetStory(this.db,this.scope)
-    if(!this.group)bookFocus.get(this.db)?.delete(this.scope[0])
+    if(!this.group)this.db.prepare('DELETE FROM book_focus WHERE dm=?').run(this.scope[0])
   }
   private recallBook(text:string,now:number):Action|undefined{
     if(this.group||this.profile()?.paused||this.listeningSession(now)?.waiting||
@@ -132,8 +131,7 @@ export class Friend{
     const [id,sender]=this.scope
     const book=personalBook(this.db,id,sender)
     if(!book)return
-    const cursors=bookFocus.get(this.db)??new Map()
-    const last=cursors.get(id)
+    const last=this.db.prepare('SELECT * FROM book_focus WHERE dm=?').get(id) as {key:string,id:string,at:number}|undefined
     const focus=last&&last.key===book.key&&now>=last.at&&now-last.at<120000?last.id:undefined
     const match=recallLife(book.rows,text,focus)
     if(!match)return
@@ -141,8 +139,7 @@ export class Friend{
     return {kind:'recall',run:()=>match.text,valid,sent:()=>{
       if(!valid())return
       forgetStory(this.db,this.scope)
-      cursors.set(id,{key:book.key,id:match.id,at:now})
-      bookFocus.set(this.db,cursors)
+      this.db.prepare('INSERT OR REPLACE INTO book_focus VALUES(?,?,?,?)').run(id,book.key,match.id,now)
     }}
   }
   private profile(){return this.db.prepare('SELECT name,paused,revision FROM friends WHERE grant_id=? AND member=?').get(...this.scope) as Profile|undefined}
@@ -441,6 +438,13 @@ export class Friend{
       return local('哎呀，'+(this.verifiedRole()??'')+'别生我的气嘛。刚才哪句话惹你不开心了？我好好听。','persona')
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
+    const sharedRoom=this.group?this.scope[0]:this.links().current()?.room
+    if(sharedRoom&&this.verifiedRole()&&!this.profile()?.paused&&(this.group||this.verifiedRole()!=='蛤蟆子')){
+      const scenes=sharedScenes(this.db,sharedRoom)
+      const hit=scenes.length?recallLife(scenes,line):undefined
+      if(hit)return {...local(hit.text),valid:()=>!!this.verifiedRole()&&!this.profile()?.paused&&
+        sharedScenes(this.db,sharedRoom).some(s=>s.id===hit.id&&s.event===scenes.find(r=>r.id===hit.id)?.event)}
+    }
     const memory=this.recallBook(line,now)
     if(memory)return memory
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined

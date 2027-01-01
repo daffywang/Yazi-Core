@@ -1,3 +1,4 @@
+import { StandbyMemory } from './continuity.mjs'
 import { DurableObject } from 'cloudflare:workers'
 import { configuration,deliver } from './standby.mjs'
 import { Dispatch } from './dispatch.mjs'
@@ -13,15 +14,20 @@ export class QQCoordinator extends DurableObject {
     super(ctx,env)
     const p=configuration(env)
     this.policy=p
+    if(p?.memory)this.memory=new StandbyMemory(ctx.storage,env.QQ_APP_SECRET,p)
     if(p) this.sessions=new Conversation(ctx.storage,env.QQ_APP_SECRET,p.route)
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))
   }
   async validated(){
     await this.ctx.storage.put('callback',true)
   }
+  async exchange(input){
+    if(!this.memory||await this.ctx.storage.get('revoked')||this.revoked)return
+    return this.memory.exchange(input)
+  }
   async health(){
     const flags=await this.ctx.storage.get(['callback','revoked'])
-    return {callback:!!flags.get('callback'),revoked:!!flags.get('revoked'),
+    return {...(this.memory?{memory:this.memory.stats()}:{}),callback:!!flags.get('callback'),revoked:!!flags.get('revoked'),
       connected:this.ctx.getWebSockets('mac').some(ws=>ws.readyState===1)}
   }
   async fetch(req){
@@ -39,6 +45,7 @@ export class QQCoordinator extends DurableObject {
     this.revoked=true
     await this.ctx.storage.put('revoked',true)
     for(const mac of this.ctx.getWebSockets('mac'))mac.close(1008,'policy changed')
+    this.memory?.clear()
     this.ctx.storage.sql.exec('DELETE FROM turns')
   }
   async webSocketMessage(ws,data){
@@ -58,12 +65,13 @@ export class QQCoordinator extends DurableObject {
       if(result==='mac')this.sessions.clear(msg.bucket)
       if(result!=='offline')return result
       if(await this.ctx.storage.get('revoked'))return 'denied'
-      return deliver(this.env,this.policy,msg,fetch,this.sessions,()=>this.revoked)
+      return deliver(this.env,this.policy,msg,fetch,this.sessions,()=>this.revoked,this.memory)
     })
   }
   async alarm(){
     if(this.sessions)await this.sessions.schedule()
     else if(this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='turns'").toArray().length)
-      this.ctx.storage.sql.exec('DELETE FROM turns')
+      this.memory?.clear()
+    this.ctx.storage.sql.exec('DELETE FROM turns')
   }
 }

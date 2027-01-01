@@ -401,3 +401,172 @@ test('wrong key, corrupted file, different pairing or an occupied device never d
   assert.equal(d.memoryCount(1),1)
   assert.equal(other.memoryCount(2),0)
 })
+
+import { parseBook } from '../src/lifetime-store.ts'
+import { policyDigest,continuity,authenticate } from '../src/relay-auth.ts'
+import { exchange } from '../src/relay-memory.ts'
+
+function prepare41(d:Directory){
+  const dm=d.friend(1,'direct',false),cat=d.friend(2,'cat',true),frog=d.friend(2,'frog',true)
+  const intro=(who:typeof cat,role:string)=>/核对号 (\w+)/.exec(who.plan('我是'+role,role,now)!.run())![1]
+  d.enableGPT(1,20,now)
+  d.configure({mode:'auto',group:2,unlimited:true},now)
+  d.roster().setup('Kit','F')
+  d.roster().confirm(intro(cat,'师傅猫'),intro(frog,'蛤蟆子'),now)
+  relink(d,1,2)
+  const book=parseBook(JSON.stringify({memory_id:'Q1',memory_type:'REAL_EVENT',title:'郊外散步',
+    participants:['鸭仔','师傅猫'],event:'鸭仔去植物园找了蓝风铃。',source:'来源不应出现在工作副本',source_evidence:'证据只备份',eligible_for_import:true,
+    visibility:'private',confirmed:true,keywords:['郊外'],recall_triggers:['植物园']}))
+  d.installLife(book)
+  return {dm,cat,frog,book}
+}
+function relink(d:Directory,dm:number,room:number){
+  const code=d.friend(dm,'direct',false).plan('关联群身份 蛤蟆子','ticket-'+dm,now)!.run().split('\n').at(-1)!
+  assert.match(d.friend(room,'frog',true).plan(code,'redeem-'+dm,now)!.run(),/已关联/)
+}
+test('4.1 both encrypted copies restore the album locked to the same verified pair, or remove it after unlink',async t=>{
+  const {wire,device,objects,db}=setup(t)
+  const d=device()
+  const {book,dm}=prepare41(d)
+  await d.cloud.sync(wire,'push')
+  assert.equal(await d.cloud.verify(wire),1)
+  assert.equal(d.cloud.albumStatus()?.synced,true)
+  const {d1,r2}=await d.cloud.drill(wire)
+  assert.deepEqual(d1,r2)
+  assert.equal(d1.ok&&d1.life,1)
+  assert.ok(![...objects.values()].join('').includes('蓝风铃'))
+  assert.ok(!String(db.prepare('SELECT data FROM blocks').get()!.data).includes('蓝风铃'))
+  for(const op of ['pull','recover'] as const){
+    const restored=device(true)
+    await restored.cloud.sync(wire,op)
+    assert.equal(restored.life(),undefined)
+    assert.equal(restored.cloud.albumStatus()?.pending,true)
+    assert.equal(await restored.cloud.verify(wire),1)
+    relink(restored,2,1)
+    assert.deepEqual(restored.life()?.rows,book.rows)
+    assert.equal(await restored.cloud.verify(wire),1)
+  }
+  const {payload}=await d.cloud.exportFile(wire)
+  const fresh=device(true)
+  await fresh.cloud.checkFile(wire,payload,true)
+  assert.equal(fresh.life(),undefined)
+  relink(fresh,2,1)
+  assert.deepEqual(fresh.life()?.rows,book.rows)
+  dm.plan('取消关联','unlink',now)!.run()
+  assert.equal(d.cloud.albumStatus(),undefined)
+  await d.cloud.sync(wire,'push')
+  assert.equal(await d.cloud.verify(wire),2)
+  const verified=device(true)
+  await verified.cloud.sync(wire,'recover')
+  assert.equal(verified.cloud.albumStatus(),undefined)
+})
+test('4.1 web and QQ share selective recall and learning, old web sessions expire on unlink',t=>{
+  const d=setup(t).device()
+  const {dm,cat}=prepare41(d)
+  const web=d.webMemory(d.life()!.key)
+  assert.match(web('还记得植物园吗？').answer!,/蓝风铃/)
+  assert.match(dm.plan('当时还有谁？','ask',Date.now())!.run(),/师傅猫/)
+  const turn=web('我喜欢冰淇淋')
+  turn.commit!()
+  assert.match(web('我的自动记忆').answer!,/冰淇淋/)
+  assert.match(dm.plan('我喜欢什么？','ask2',Date.now())!.run(),/冰淇淋/)
+  cat.observe('我喜欢巧克力','group',now,cat.revision())
+  assert.match(JSON.stringify(web('群里师傅猫喜欢什么？')),/巧克力/)
+  assert.equal(web('取消关联').commit,undefined)
+  const group=()=>cat.plan('还记得植物园吗？','event',Date.now())
+  assert.doesNotMatch(group()?.run()??'',/蓝风铃/)
+  assert.equal(web.share('Q1',true),true)
+  const pending=group()!
+  assert.match(pending.run(),/蓝风铃/)
+  assert.equal(web.share('Q1',false),false)
+  assert.equal(pending.valid!(),false)
+  assert.doesNotMatch(group()?.run()??'',/蓝风铃/)
+  assert.ok(d.life())
+  dm.plan('取消关联','off',now)!.run()
+  assert.throws(()=>web('讲讲以前的事'),/life-link/)
+})
+test('4.1 standby inbox is replay-safe, signed, role-bound and excludes hidden notes and evidence',async t=>{
+  const d=setup(t).device()
+  const {dm}=prepare41(d)
+  dm.observe('我喜欢草莓，保密','hidden',now,dm.revision())
+  const creds={appId:'demo',appSecret:'only-a-test-password'}
+  const digest=policyDigest(d.standbyPolicy('demo'))
+  d.setRelay(digest)
+  let acks=0
+  const request:typeof fetch=async(input,init)=>{
+    const req=new Request(input,init)
+    const body=await req.text()
+    const token=req.headers.get('authorization')!.slice(7)
+    assert.ok(authenticate(creds.appSecret,continuity(digest,body),token))
+    assert.ok(!authenticate(creds.appSecret,continuity(digest,'{}'),token))
+    const {ack,snapshot}=JSON.parse(body)
+    if(snapshot){
+      assert.doesNotMatch(body,/草莓|证据只备份|来源不应出现/)
+      assert.match(body,/蓝风铃/)
+    }
+    if(ack){
+      assert.match(body,/大阪/)
+      if(!acks++)throw Error('disconnect')
+      return Response.json({ready:true,changes:[]})
+    }
+    return Response.json({ready:true,changes:[{id:'a'.repeat(64),seq:1,at:now,slot:'dm',line:'我昨天去了大阪'}]})
+  }
+  await assert.rejects(exchange(creds,d,request,true),/disconnect/)
+  await exchange(creds,d,request,true)
+  assert.equal(d.memorySummary(1).events,1)
+  assert.equal(d.memorySummary(2).events,0)
+  dm.plan('取消关联','off',now)!.run()
+  await assert.rejects(exchange(creds,d,request,true),/identity/)
+})
+
+import { provision } from '../src/handoff-setup.ts'
+test('4.1 preparation writes both secrets in one request only to the matching Cloudflare account',async t=>{
+  const d=setup(t).device()
+  prepare41(d)
+  const creds={appId:'demo',appSecret:'private-mocked-bot-credential'}
+  const token='token-for-test-only-not-real'
+  let count=0,domain='other',route=''
+  const request:typeof fetch=async(input,init)=>{
+    const req=new Request(input,init)
+    assert.equal(req.redirect,'error')
+    if(req.url.endsWith('/health')){
+      assert.equal(req.headers.has('authorization'),false)
+      return Response.json({service:'yazi-qq-standby',version:'4.1',configured:false})
+    }
+    assert.equal(new URL(req.url).hostname,'api.cloudflare.com')
+    assert.equal(req.headers.get('authorization'),'Bearer '+token)
+    if(req.url.endsWith('/subdomain'))return Response.json({success:true,result:{subdomain:domain}})
+    count++
+    assert.equal(req.method,'PATCH')
+    assert.ok(req.url.endsWith('/workers/scripts/yazi-qq-standby/secrets-bulk'))
+    const {secrets}=await req.json()
+    assert.equal(secrets.QQ_APP_SECRET.text,creds.appSecret)
+    const p=JSON.parse(secrets.YAZI_ROOMS.text)
+    assert.equal(p.memory,true)
+    assert.equal(p.auto,true)
+    assert.equal(p.role,'蛤蟆子')
+    assert.equal(p.group.members.length,2)
+    assert.doesNotMatch(secrets.YAZI_ROOMS.text,/风铃|private-mocked|token-for-test/)
+    route=p.route
+    return Response.json({success:true})
+  }
+  const ask=(line:string)=>line.includes('账户 ID')?'a'.repeat(32):token
+  await assert.rejects(provision(d,creds,ask,request),/cf-setup/)
+  assert.equal(count,0)
+  domain='yazi-studio-6d7e87'
+  const uri=await provision(d,creds,ask,request)
+  assert.equal(count,1)
+  assert.ok(uri?.endsWith('/qq/'+route))
+  assert.ok(!uri?.includes(creds.appSecret))
+})
+test('4.1 both directions retain the selected album thread across a handoff without adding a memory',t=>{
+  const d=setup(t).device()
+  const {dm}=prepare41(d)
+  const copy=d.workingCopy()
+  const epoch=copy.slots.find(s=>s.slot==='dm')!.edition
+  const at=Date.now()
+  const after=d.workingCopy([{seq:12,id:'f'.repeat(64),line:'',at,slot:'dm',focus:'Q1',edition:epoch}])
+  assert.equal(after.slots.find(s=>s.slot==='dm')!.last?.id,'Q1')
+  assert.match(dm.plan('当时还有谁？','follow',at+1)!.run(),/师傅猫/)
+  assert.equal(d.memorySummary(1).total,0)
+})

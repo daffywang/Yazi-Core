@@ -1,6 +1,6 @@
 import { nameReply } from './character.ts'
 import {episode,uncertain,trimReaction,explanation} from './episode.ts'
-import { sensitive } from './gpt-route.ts'
+import { sensitive } from './sensitive.ts'
 
 export const cast={
   师傅猫:{relation:'蛤蟆子的女朋友，也是我的朋友',hello:'师傅猫来啦！今天想玩什么呀？'},

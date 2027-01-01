@@ -11,7 +11,7 @@ test('authenticated diagnostics distinguish a callback challenge, a probe, a Mac
   const upgrade=path=>exports.default.fetch(url+path,{headers:{upgrade:'websocket','sec-websocket-protocol':'yazi22, '+proof(env.QQ_APP_SECRET,p)}})
   expect((await inspect(proof(env.QQ_APP_SECRET,p))).status).toBe(401)
   const token=issue()
-  expect(await (await inspect(token)).json()).toEqual({connected:false,revoked:false,callback:false,group:null,dm:null})
+  expect(await (await inspect(token)).json()).toEqual({memory:{ready:false,waiting:0},connected:false,revoked:false,callback:false,group:null,dm:null})
   expect((await inspect(token)).status).toBe(409)
   const hash=(...args)=>createHash('sha256').update(JSON.stringify(args)).digest('hex')
   const hub=env.HUB.getByName(hash('router',p.appId,p.route))
@@ -28,7 +28,7 @@ test('authenticated diagnostics distinguish a callback challenge, a probe, a Mac
       .bind(hash('status23',p.route,group),'opaque',when,'mac:96').run()
   }
   const state=await (await inspect()).json()
-  expect(state).toEqual({connected:true,revoked:false,callback:true,dm:null,group:{outcome:'mac',at,ms:96}})
+  expect(state).toEqual({memory:{ready:false,waiting:0},connected:true,revoked:false,callback:true,dm:null,group:{outcome:'mac',at,ms:96}})
   const health=await (await exports.default.fetch(url+'/health')).json()
   expect(Object.keys(health).sort()).toEqual(['automatic','configured','service','version'])
   await hub.revoke()
