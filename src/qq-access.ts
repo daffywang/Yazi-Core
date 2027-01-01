@@ -1,3 +1,4 @@
+import { MemoryCloud } from './cloud-memory.ts'
 import type { Timing } from './reply-timing.ts'
 import type { Role } from './friend-signals.ts'
 import { Friend, initFriends, roster } from './friend-memory.ts'
@@ -18,6 +19,7 @@ const hash=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts
 // Local records are grant-scoped. No bot credentials or full chat transcripts.
 export class Directory {
   readonly personal:Personal
+  readonly cloud:MemoryCloud
   private db:DatabaseSync
   private app:string
   constructor(path:string,app:string){
@@ -52,6 +54,12 @@ export class Directory {
         grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
         seq INTEGER NOT NULL, total INTEGER NOT NULL, queue INTEGER NOT NULL, local INTEGER NOT NULL, gpt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS model_timings (
+        grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL, at INTEGER NOT NULL, local INTEGER NOT NULL, gpt INTEGER NOT NULL,
+        PRIMARY KEY(grant_id,seq)
+      );
+      CREATE INDEX IF NOT EXISTS model_times ON model_timings(at);
       CREATE TABLE IF NOT EXISTS gpt_policy (
         version INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT NOT NULL UNIQUE,
         grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
@@ -82,6 +90,7 @@ export class Directory {
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN drawing INTEGER NOT NULL DEFAULT 0')
     initFriends(this.db)
     this.personal=new Personal(this.db,this.app)
+    this.cloud=new MemoryCloud(this.db,this.app)
     this.db.exec('COMMIT')
   }
   close(){this.db.close()}
@@ -100,13 +109,28 @@ export class Directory {
       RETURNING seq`).get(at,this.app,id)
     return Number(row?.seq)
   }
-  delivered(id:number,seq:number,state:Delivery,timing?:Timing){
+  delivered(id:number,seq:number,state:Delivery,timing?:Timing,at=Date.now()){
     this.db.prepare(`UPDATE delivery SET state=? WHERE grant_id=? AND seq=?
       AND EXISTS (SELECT 1 FROM grants WHERE id=? AND app=?)`).run(state,id,seq,id,this.app)
     if(timing) this.db.prepare(`INSERT OR REPLACE INTO last_timing
       SELECT d.grant_id,d.seq,?,?,?,? FROM delivery d JOIN grants g ON d.grant_id=g.id
       WHERE g.app=? AND d.grant_id=? AND d.seq=?`)
       .run(timing.total,timing.queue,timing.local,timing.gpt,this.app,id,seq)
+    if(timing){
+      this.db.prepare('DELETE FROM model_timings WHERE at<?').run(at-86400000)
+      if(timing.gpt||timing.local) this.db.prepare(`INSERT OR IGNORE INTO model_timings
+        SELECT id,?,?,?,? FROM grants WHERE id=? AND app=?`).run(seq,at,timing.local,timing.gpt,id,this.app)
+    }
+  }
+  modelSummary(id:number,now=Date.now()){
+    const rows=this.db.prepare(`SELECT local,gpt FROM model_timings t JOIN grants g ON g.id=t.grant_id
+      WHERE g.app=? AND t.grant_id=? AND t.at BETWEEN ? AND ?`).all(this.app,id,now-86400000,now)
+    return (['local','gpt'] as const).flatMap(stage=>{
+      const times=rows.map(r=>Number(r[stage])).filter(n=>n>0).sort((a,b)=>a-b)
+      if(!times.length) return []
+      const pct=(p:number)=>(times[Math.ceil(times.length*p)-1]/1000).toFixed(2)+' 秒'
+      return [(stage==='local'?'本地模型':'GPT')+' '+times.length+' 轮 · 中位 '+pct(.5)+' · P95 '+pct(.95)]
+    })
   }
   timing(id:number){
     return this.db.prepare(`SELECT t.total,t.queue,t.local,t.gpt FROM last_timing t
@@ -139,7 +163,8 @@ export class Directory {
   // nickname matching, cross-window joins, or delegation of permissions.
   friend(id:number,sender:string,group:boolean){
     if(!this.db.prepare('SELECT 1 FROM grants WHERE id=? AND app=? AND kind=?').get(id,this.app,group?'group':'dm')) throw Error('grant')
-    const member=hash(this.app,group?'group-label':'dm-label',String(id),sender)
+    const origin=this.db.prepare('SELECT origin FROM memory_origin WHERE grant_id=?').get(id)?.origin??id
+    const member=hash(this.app,group?'group-label':'dm-label',String(origin),sender)
     return new Friend(this.db,id,member,group)
   }
   roster(){
@@ -218,6 +243,8 @@ export class Directory {
       .run(bucket,hash(this.app,service,message),now,this.app,id,id,version,service,bucket,cutoff).changes
   }
   clear(){
+    // Removing pairings must not let a later fresh install overwrite a backup.
+    this.db.prepare('DELETE FROM cloud_state WHERE app=?').run(this.app)
     this.db.prepare('DELETE FROM gpt_calls WHERE app IN (?,?)').run(this.app,hash(this.app,'search'))
     this.db.prepare('DELETE FROM invites WHERE app=?').run(this.app)
     this.db.prepare('DELETE FROM grants WHERE app=?').run(this.app)

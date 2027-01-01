@@ -1,3 +1,5 @@
+import { cloudCommand,cloudStatus,scheduleCloud } from './cloud-mac.ts'
+import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
 import { execFileSync, spawn } from 'node:child_process'
 import { join } from 'node:path'
@@ -192,8 +194,15 @@ async function main(){
     })
   const access=new Directory(db,creds.appId)
   try{
-    if(worker) return await run(creds,access)
+    const memoryKeys=new Entry(label,'memory-v2-'+creds.appId)
+    if(worker){
+      const stop=scheduleCloud(access.cloud,memoryKeys)
+      try{return await run(creds,access)}finally{await stop()}
+    }
+    if(command?.startsWith('--cloud-')) return await cloudCommand(command,access.cloud,memoryKeys,running)
     if(command==='--forget'){
+      if(access.cloud.state()?.at) console.log('仅清除本机配对。已停止云同步，已有加密快照和恢复密钥保留。')
+      access.cloud.disable()
       access.clear()
       sheets.remove()
       store.deleteCredential()
@@ -323,7 +332,9 @@ async function main(){
       if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
       const timing=access.timing(g.id)
       if(timing) console.log(timingLine(timing))
+      for(const line of access.modelSummary(g.id)) console.log('  近 24 小时 · '+line)
     }
+    cloudStatus(access.cloud)
     console.log('自动记忆按窗口和发言人区分。发「我的自动记忆」翻页，发「查回忆 大阪」搜索。')
     showGPT(access)
     if(first){
@@ -368,6 +379,7 @@ const errors:Record<string,string>={
 if(import.meta.main??(process.argv[1]&&realpathSync(process.argv[1])===import.meta.filename)) main().catch(e=>{
   if(worker){
     try{report(['model','offline','keychain'].includes(e.message)?e.message:'error')}catch{}
-  }else console.error(errors[e.message]??'操作失败，请检查运行环境及本地数据目录权限。')
+  }else if(e.message?.startsWith('cloud:')) console.error('云备份 · '+problems[e.message.slice(6)])
+  else console.error(errors[e.message]??'操作失败，请检查运行环境及本地数据目录权限。')
   process.exitCode=1
 })

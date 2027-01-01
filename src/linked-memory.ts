@@ -16,6 +16,11 @@ export function initLinks(db:DatabaseSync){
     WHEN OLD.member IS NOT NEW.member BEGIN
       DELETE FROM linked_dm WHERE room=OLD.grant_id AND role=OLD.role;
     END;
+    CREATE TABLE IF NOT EXISTS sharing_denied (
+      grant_id INTEGER NOT NULL, member TEXT NOT NULL, PRIMARY KEY(grant_id,member),
+      FOREIGN KEY(grant_id,member) REFERENCES friends(grant_id,member) ON DELETE CASCADE
+    );
+    INSERT OR IGNORE INTO sharing_denied SELECT dm,sender FROM linked_dm WHERE share=0;
     CREATE TABLE IF NOT EXISTS note_privacy (
       id INTEGER PRIMARY KEY REFERENCES friend_notes(id) ON DELETE CASCADE
     );
@@ -64,6 +69,8 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
       if(!link) return '本私聊尚未关联群身份，没有可分享的偏好。'
       const share=Number(line==='允许分享偏好')
       db.prepare('UPDATE linked_dm SET share=? WHERE dm=? AND sender=?').run(share,id,actor)
+      if(share) db.prepare('DELETE FROM sharing_denied WHERE grant_id=? AND member=?').run(id,actor)
+      else db.prepare('INSERT OR IGNORE INTO sharing_denied VALUES(?,?)').run(id,actor)
       return share?'群聊可按话题参考你自己的普通口味和爱好，保密项除外。':'群聊不再参考你的私聊偏好。'
     }
     if(link) return '你是'+link.role+'，本私聊已关联。'+(link.share?'群聊可按话题参考普通偏好。发「群聊保密」可关闭。':'私聊偏好已保密。')
@@ -75,8 +82,10 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
       WHERE c.role=? AND c.member IS NOT NULL`).get(id,role)
     if(!target) return '请先让群主在 Mac 上完成这位朋友的群账号核对。'
     const token='L-'+randomBytes(8).toString('hex')
-    db.prepare(`INSERT OR REPLACE INTO linked_dm(dm,sender,room,member,role,issued,ticket)
-      VALUES(?,?,?,?,?,?,?)`).run(id,actor,target.grant_id,target.member,role,now,digest(token.toLowerCase()))
+    const denied=db.prepare('SELECT 1 FROM sharing_denied WHERE grant_id=? AND member=?').get(id,actor)
+    db.prepare(`INSERT OR REPLACE INTO linked_dm(dm,sender,room,member,role,issued,ticket,share)
+      VALUES(?,?,?,?,?,?,?,?)`).run(id,actor,target.grant_id,target.member,role,now,digest(token.toLowerCase()),Number(!denied))
+    if(denied) return '确认后，本私聊可回忆群里的事，私聊偏好仍保密。10 分钟内请用对应账号在群里发下行。\n鸭仔，确认关联 '+token
     return '确认后，本私聊可回忆群里的事，群里可适时参考你自己的普通口味和爱好。私聊发「群聊保密」可关闭分享。只用你自己收到的码，10 分钟内用对应账号在群里发下行：\n鸭仔，确认关联 '+token
   }
   return {current,command}

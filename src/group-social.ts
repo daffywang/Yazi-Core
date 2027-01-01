@@ -141,6 +141,13 @@ export class GroupSocial {
     if(busy&&!invited&&!connection) return 'quiet'
     if(agreementTopic(text)&&(/我们|咱们|谁记得|有人记得|大家|群里|约好|这周|下次/.test(text)||invited))
       return {answer:async(_,__,agreement)=>agreement()}
+    if(plan?.kind==='association'&&name&&now-this.joined>=60000){
+      return {answer:async valid=>{
+        await this.pause()
+        if(seq!==this.sequence||!valid()||!plan.valid?.()) return
+        return plan.run()
+      },sent:(_,at)=>{this.joined=at}}
+    }
     const continuing=fresh&&(action.test(text)||!!state.last&&responseToQuestion.test(state.last.reply)||follow)
     const friend=!!name&&/^(?:我(?:拿|带|给你|回来|又来|来啦|要把你|想你|今天.{0,10}(?:赢了|成功了|完成了|好累|难过|不开心|好开心))|猜猜|送你|快来|你猜)/.test(text)
     const reason=invited?'邀请大家':

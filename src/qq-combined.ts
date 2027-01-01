@@ -127,6 +127,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       if(!id||!event||event.sender===app||event.sender.length>256||id.length>256||event.id.length>256) return 'ignored'
       const kind=dm?'dm':'group'
       const text=event.text.trim()
+      // Recovery keys never enter routing, context, models, drawings or archives.
+      if(/YZ2-[a-zA-Z0-9_-]{40,}/i.test(text)) return 'ignored'
       const stamp=Date.parse(data.timestamp)
       const now=clock()
       if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>90000) return 'ignored'
@@ -255,7 +257,9 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(localTurn?.control&&plan&&(plan.kind==='manage'||plan.kind==='intro')) peer!.core.clearContext(event.sender,id)
         const observe=plain&&(!plan&&!localTurn?.control||plan?.kind==='persona')&&!/超时|不可用|稍后|已过期|授权已|未发往|没能生成|请求较多|未获准|使用上限/.test(answer)
         if(observe&&group&&friend?.revision()!==revision) throw Error('friend context changed')
+        if(plan?.valid&&!plan.valid()) throw Error('memory changed')
         await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
+        if(!closed&&plan?.sent) try{plan.sent()}catch{}
         if(observe&&!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id){
           // A note write failure cannot turn a successful QQ delivery into a retry.
           try{friend!.observe(event.text,event.id,now,revision!)}catch{console.warn('本机自动记忆未能保存。')}
@@ -284,7 +288,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         return result
       }finally{
         timing.total=Math.round(performance.now()-started)
-        if(seq&&!closed) try{access?.delivered(grant.id,seq,state,timing)}catch{}
+        if(seq&&!closed) try{access?.delivered(grant.id,seq,state,timing,clock())}catch{}
         peer.active--
         if(peer.removed&&!peer.active) peer.core.close()
       }

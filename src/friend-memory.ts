@@ -1,3 +1,5 @@
+import { initTopics, tagNote, relationship, association, rememberSuggestion } from './associations.ts'
+import { sensitive } from './gpt-route.ts'
 import { initLinks, linkedMemory, linkMessage, suitablePreference, type Link } from './linked-memory.ts'
 import { initArchive, indexNote, readNotes, archiveCommand, pageOffset, type Note, type Query } from './memory-archive.ts'
 import { createHash, randomBytes } from 'node:crypto'
@@ -33,11 +35,12 @@ export function initFriends(db:DatabaseSync){
   `)
   initLinks(db)
   initArchive(db)
+  initTopics(db)
 }
 
 type Contact={role:string,alias:string,member:string|null}
 type Profile={name:string|null,paused:number,revision:number}
-export type Action={kind:'intro'|'manage'|'recall'|'unresolved'|'persona',run:()=>string}
+export type Action={kind:'intro'|'manage'|'recall'|'unresolved'|'persona'|'association',run:()=>string,sent?:()=>void,valid?:()=>boolean}
 const roles=['师傅猫','蛤蟆子']
 const privateSuffix=/[，, ]+(?:保密|这件事保密|别告诉别人|不要告诉别人|别说出去)$/
 const code=()=>randomBytes(4).toString('hex')
@@ -153,6 +156,7 @@ export class Friend{
       const saved=this.db.prepare('INSERT INTO friend_notes(grant_id,member,kind,subject,body,at) VALUES(?,?,?,?,?,?)').run(...this.scope,kind,subject,body,now)
       if(hidden) this.db.prepare('INSERT INTO note_privacy VALUES(?)').run(saved.lastInsertRowid)
       indexNote(this.db,saved.lastInsertRowid,this.scope[0],detail)
+      if(kind==='经历') tagNote(this.db,saved.lastInsertRowid,body)
       return ''
     })
   }
@@ -164,6 +168,10 @@ export class Friend{
     const candidates=readNotes(this.db,this.scope,query)
     if(link) candidates.push(...readNotes(this.db,{link},query))
     const hints=candidates.sort(newestRelevant).slice(0,2).map(r=>r.mine===null?'对方曾说「'+r.body+'」':groupLine(r))
+    if(!hints.length){
+      const past=association(this.db,this.scope,question,link||undefined)
+      if(past) hints.push('对方曾在'+(past.fromRoom?'群里':'这里')+'说过「'+past.body+'」，只在相关时自然提起')
+    }
     return [...(name?['当前说话人叫'+name]:[]),...hints]
   }
   private introduce(name:string,explicit:boolean,now:number){
@@ -203,6 +211,10 @@ export class Friend{
       // A named place that has no matching note must not silently become
       // the most recent unrelated outing.
       if(/(?:在|去过|去了)(?:[\p{Script=Han}A-Za-z]{2,16}?)(?:一起|那次|那天|那年|吃|玩|做|看|拍|发生|的事)/u.test(q)) return
+      if(!prefs&&!target&&!roomOnly&&!this.profile()?.paused&&/记得|回忆|那次/.test(q)){
+        const past=association(this.db,this.scope,q,link)
+        if(past) return '我联想到'+(past.fromRoom?'群里':'这里')+'你说过的「'+past.body+'」。你想的是这次吗？'
+      }
       if(prefs&&!/(什么|啥|哪些|哪种)(?:东西|食物|好吃的)?(?:[呀啊吗呢？?！!。~～ ]*)$/.test(q)) return
       if(/(?:还)?记得.{1,40}(?:那件事|这件事|的事|吗|[?？])/.test(q)&&!/[哪什啥]|上次|之前|最近|刚才/.test(q)) return
       if(roomOnly&&!/什么|啥|哪|谁/.test(q)) return
@@ -229,6 +241,8 @@ export class Friend{
     const more=rows.length>7?'\n下一页发「'+next+'」。':''
     const header=search?'查找回忆':shared?'群聊回忆':'自动记忆'+(this.profile()?.paused?'已暂停':'已开启')+'。'+(this.name()?'称呼为'+this.name()+'。':'')
     const summary=rows.slice(0,7).map(r=>(shared?'':'#'+r.id+' ')+new Date(r.at).toLocaleDateString('zh-CN')+' '+(shared?groupLine(r):r.body))
+    if(!rows.length&&!search&&!shared&&page===1&&!this.profile()?.paused)
+      return header+'还没有这页记录。平时聊到自己去过哪里、做过什么，我会挑一些记下来。'
     return header+(rows.length?'\n'+summary.join('\n')+more:search?'，没有找到匹配的记录。':'还没有这页记录。')
   }
 
@@ -309,8 +323,41 @@ export class Friend{
       const answer=this.recall(line,linkedDM)
       return answer?local(answer):local('这件事我还没记下来。','unresolved')
     }
+    if(/^(?:我们|咱俩|我和你|你和我)(?:现在)?(?:有多熟|熟不熟|熟悉吗?|的?关系(?:怎么样|有什么变化|变了吗?|如何)|一起经历过什么|有哪些共同回忆|认识多久了?)$/.test(q)){
+      if(this.profile()?.paused) return local('自动记忆暂停了，我先不翻过去的事。')
+      const r=relationship(this.db,this.scope,linkedDM)
+      const role=this.verifiedRole()
+      const greet=role==='蛤蟆子'?'蛤蟆子，你是跟我一起长大的发小呀！':role==='师傅猫'?'师傅猫，你是我的好朋友呀！':''
+      if(!r.count) return local(greet+'我还没有记下咱们的经历。')
+      if(/一起经历过什么|有哪些共同回忆/.test(q)){
+        const parts=readNotes(this.db,this.scope,{kinds:['经历'],limit:3})
+        if(linkedDM) parts.push(...readNotes(this.db,{link:linkedDM,mineOnly:true},{kinds:['经历'],limit:3}))
+        const recent=parts.sort(newestRelevant).slice(0,3)
+        return local(greet+recent.map(p=>(p.mine===null?'你提过':'你在群里提过')+'「'+p.body+'」').join('。')+'。')
+      }
+      const date=new Date(r.first).toLocaleDateString('zh-CN')
+      const start=greet+(r.familiar?'咱们越来越熟啦！':'')+'我从'+date+'开始记下你说的经历，一共有'+r.count+'条。'
+      return local(start+(r.frequent?'你提过好几回'+r.frequent+'。':'')+'Nie～')
+    }
     const food=duckReply(line)
     if(food) return local(food,'persona')
+    // A conversational callback, never a replacement for a tool request.
+    // In a group association() sees only the speaker's public episodes.
+    if(!this.profile()?.paused&&!sensitive.test(line)&&line.length<=70&&
+      /^(?:哎|哎呀|唉|哈哈|突然|好|真|有点|我|咱|最近|今天|这几天|现在|又|想|好想|要不)/.test(q)&&
+      /想吃|想喝|想去|想玩|想跑|想拍|想看|想念|馋|怀念|好久没|又想|再去|再来一次|好想|突然想起/.test(q)&&
+      !/搜索|查|预订|价格|推荐|机票|航班|天气|最新|新闻|生成|画一|帮我|私下|秘密|保密|不要|别说|别提|不想|不喜欢|打算查|我是谁|https?:|[<>@]/.test(q)){
+      const past=association(this.db,this.scope,line,linkedDM,true,now)
+      if(past){
+        const r=relationship(this.db,this.scope,linkedDM)
+        const prefix=(this.verifiedRole()??'')+(this.verifiedRole()?'，':'')
+        const quote=(past.fromRoom?'你在群里说过':'你说过')+'「'+past.body+'」'
+        const ending=r.familiar?'这次有什么新花样？':/吃|喝|馋/.test(q)?'这次还想来点一样的吗？':'那次你最喜欢哪一段呀？'
+        return {kind:'association',run:()=>prefix+'我想起'+quote+'。'+ending,
+          valid:()=>association(this.db,this.scope,line,!this.group?this.links().current():undefined,true,now)?.id===past.id&&!this.profile()?.paused,
+          sent:()=>rememberSuggestion(this.db,this.scope,past.id,now)}
+      }
+    }
     if(/^(?:(?:那|你|你还|还)?记得|你记不记得|我(?:和|跟|与)(?:师傅猫|蛤蟆子)(?:第一次|以前|上次|那次|之前)|我们(?:上次|之前|一起|最早|第一次|以前|那次|那年|在)|咱(?:俩|们)(?:上次|之前|一起)|我(?:和你|跟你|第一次|最早|上次|之前|刚才|最喜欢|喜欢|偏好|不喜欢|不爱吃|爱吃|带了|拿了|送了))/.test(line)&&
       /什么|哪|谁|多少|啥|吗|[?？]/.test(line)){
       const answer=this.recall(line,linkedDM)

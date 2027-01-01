@@ -1,0 +1,213 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { client,sha,type Head } from './cloud-wire.ts'
+import { indexNote } from './memory-archive.ts'
+import { saveGraph,tagNote } from './associations.ts'
+import { vocabulary } from './themes.ts'
+
+type State={pub:string,enabled:number,rev:number,local:string,at:number,error:string,checked:number,generation:number}
+type Scope={id:number,peer:string,kind:string,origin:number}
+type Profile={member:string,name:string|null,paused:number,denied:number}
+type RecordSet=Omit<Scope,'id'>&{
+  friends:Profile[]
+  contacts:{role:string,alias:string,member:string|null}[]
+  notes:{id:number,member:string,kind:string,subject:string,body:string,at:number,hidden:number}[]
+  manual:{id:number,body:string}[]
+}
+type Snapshot={format:2,app:string,rooms:RecordSet[]}
+type Wire=ReturnType<typeof client>
+export const problems:Record<string,string>={
+  pending:'等待登记设备公钥',clock:'请检查系统时间及设备签名',conflict:'版本冲突，已保留双方数据，请检查主设备',
+  remote:'云服务暂不可用',integrity:'密文或密钥校验失败，未恢复',recovery:'恢复密钥格式不正确',
+  'snapshot size':'加密快照超过本版传输上限，未覆盖已有备份',scope:'请先用同一机器人配对相同的私聊和群聊',
+  changed:'本机有独立修改，已停止覆盖',missing:'云端还没有可恢复的备份',locked:'请先停止 QQ 后台',
+  keychain:'无法读取原钥匙串密钥，请先导入恢复密钥',disabled:'尚未开启云备份',busy:'另一次同步仍在进行'
+}
+export const problem=(e:unknown)=>e instanceof Error&&Object.hasOwn(problems,e.message)?e.message:'remote'
+
+export class MemoryCloud{
+  private db:DatabaseSync
+  private app:string
+  private busy=false
+  constructor(db:DatabaseSync,app:string){
+    this.db=db
+    this.app=app
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS cloud_state(
+        app TEXT PRIMARY KEY,pub TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,
+        rev INTEGER NOT NULL DEFAULT 0,local TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL DEFAULT 0,
+        error TEXT NOT NULL DEFAULT '',checked INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT -1
+      );
+      CREATE TABLE IF NOT EXISTS memory_origin(
+        grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,origin INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS memory_generation(id INTEGER PRIMARY KEY,version INTEGER NOT NULL);
+      INSERT OR IGNORE INTO memory_generation VALUES(1,0);`)
+    // Only memory changes trigger compression; timing counters, ephemeral
+    // messages, watches and graph updates must not churn the cloud archive.
+    for(const table of ['grants','friend_notes','friends','group_cast','note_privacy','sharing_denied','personal_notes']){
+      for(const op of ['insert','update','delete']) db.exec(`CREATE TRIGGER IF NOT EXISTS dirty_${table}_${op} AFTER ${op} ON ${table}
+        BEGIN UPDATE memory_generation SET version=version+1 WHERE id=1; END;`)
+    }
+  }
+  state(){return this.db.prepare('SELECT * FROM cloud_state WHERE app=?').get(this.app) as State|undefined}
+  graphReady(){return !!this.db.prepare('SELECT 1 FROM topic_graph WHERE version=?').get(vocabulary)}
+  private generation(){return Number(this.db.prepare('SELECT version FROM memory_generation WHERE id=1').get()!.version)}
+  attach(pub:string,enable:boolean){
+    if(this.state()&&this.state()!.pub!==pub) throw Error('keychain')
+    this.db.prepare('INSERT INTO cloud_state(app,pub,enabled) VALUES(?,?,?) ON CONFLICT(app) DO UPDATE SET enabled=excluded.enabled,checked=0')
+      .run(this.app,pub,Number(enable))
+  }
+  disable(){this.db.prepare('UPDATE cloud_state SET enabled=0 WHERE app=?').run(this.app)}
+  private rooms(){
+    return this.db.prepare(`SELECT g.id,g.kind,g.peer,coalesce(o.origin,g.id) AS origin FROM grants g
+      LEFT JOIN memory_origin o ON o.grant_id=g.id WHERE g.app=? ORDER BY g.peer,g.kind`).all(this.app) as Scope[]
+  }
+  private snapshot():Snapshot{
+    const db=this.db
+    const rooms=this.rooms().map(({id,...scope})=>({
+      ...scope,
+      friends:db.prepare(`SELECT f.member,f.name,f.paused,d.member IS NOT NULL AS denied
+        FROM friends f LEFT JOIN sharing_denied d USING(grant_id,member) WHERE f.grant_id=? ORDER BY f.member`).all(id),
+      contacts:db.prepare('SELECT role,alias,member FROM group_cast WHERE grant_id=? ORDER BY role').all(id),
+      notes:db.prepare(`SELECT n.id,n.member,n.kind,n.subject,n.body,n.at,p.id IS NOT NULL AS hidden
+        FROM friend_notes n LEFT JOIN note_privacy p ON n.id=p.id WHERE n.grant_id=? ORDER BY n.id`).all(id),
+      manual:db.prepare('SELECT id,body FROM personal_notes WHERE owner=? ORDER BY id').all(id)
+    })) as RecordSet[]
+    return {format:2,app:this.app,rooms}
+  }
+  private transaction<T>(work:()=>T){
+    this.db.exec('BEGIN IMMEDIATE')
+    try{const out=work();this.db.exec('COMMIT');return out}
+    finally{if(this.db.isTransaction) this.db.exec('ROLLBACK')}
+  }
+  private install(data:string,st:State,head:Head){
+    const snap=JSON.parse(data) as Snapshot,db=this.db
+    this.transaction(()=>{
+      const current=this.snapshot(),rooms=this.rooms()
+      if(snap.format!==2||snap.app!==this.app||!rooms.length||snap.rooms.length!==rooms.length||
+        rooms.some(({peer,kind},i)=>snap.rooms[i]?.peer!==peer||snap.rooms[i]?.kind!==kind)) throw Error('scope')
+      const unchanged=sha(JSON.stringify(current))===st.local
+      const empty=current.rooms.every(r=>!(r.notes.length||r.manual.length||r.friends.length||r.contacts.length))
+      if(!unchanged&&!(empty&&st.rev===0)) throw Error('changed')
+      if(this.state()?.rev!==st.rev||head.rev<st.rev) throw Error('conflict')
+      // Rebuild a matching installation only. Never revive grants, pairing
+      // codes, pending claims, DM links, GPT settings or watch permissions.
+      for(const {id} of rooms){
+        db.prepare('DELETE FROM friend_notes WHERE grant_id=?').run(id)
+        db.prepare('DELETE FROM personal_notes WHERE owner=?').run(id)
+      }
+      for(const [i,{id}] of rooms.entries()){
+        const room=snap.rooms[i]
+        if(!Number.isSafeInteger(room.origin)||room.origin<=0) throw Error('integrity')
+        const contactChange=JSON.stringify(current.rooms[i].contacts)!==JSON.stringify(room.contacts)
+        if(contactChange) db.prepare('DELETE FROM group_cast WHERE grant_id=?').run(id)
+        db.prepare('INSERT OR REPLACE INTO memory_origin VALUES(?,?)').run(id,room.origin)
+        const keep=new Set(room.friends.map(p=>p.member))
+        for(const p of current.rooms[i].friends) if(!keep.has(p.member))
+          db.prepare('DELETE FROM friends WHERE grant_id=? AND member=?').run(id,p.member)
+        for(const p of room.friends){
+          db.prepare(`INSERT INTO friends(grant_id,member,name,paused) VALUES(?,?,?,?)
+            ON CONFLICT(grant_id,member) DO UPDATE SET name=excluded.name,paused=excluded.paused,
+            ticket=NULL,claim=NULL,issued=NULL,revision=revision+1`).run(id,p.member,p.name,p.paused)
+          if(p.denied){
+            db.prepare('INSERT OR IGNORE INTO sharing_denied VALUES(?,?)').run(id,p.member)
+            db.prepare('UPDATE linked_dm SET share=0 WHERE dm=? AND sender=?').run(id,p.member)
+          }else{
+            // A remote opt-in cannot upgrade a restricted link on this Mac.
+            db.prepare('DELETE FROM linked_dm WHERE dm=? AND sender=? AND share=0').run(id,p.member)
+            db.prepare('DELETE FROM sharing_denied WHERE grant_id=? AND member=?').run(id,p.member)
+          }
+        }
+        if(contactChange) for(const c of room.contacts)
+          db.prepare('INSERT INTO group_cast(grant_id,role,alias,member) VALUES(?,?,?,?)').run(id,c.role,c.alias,c.member)
+        for(const n of room.notes){
+          db.prepare('INSERT INTO friend_notes(id,grant_id,member,kind,subject,body,at) VALUES(?,?,?,?,?,?,?)')
+            .run(n.id,id,n.member,n.kind,n.subject,n.body,n.at)
+          if(n.hidden) db.prepare('INSERT INTO note_privacy VALUES(?)').run(n.id)
+          indexNote(db,n.id,id,n)
+          if(n.kind==='经历') tagNote(db,n.id,n.body)
+        }
+        for(const p of room.manual)
+          db.prepare('INSERT INTO personal_notes(id,owner,body) VALUES(?,?,?)').run(p.id,id,p.body)
+      }
+      if(JSON.stringify(this.snapshot())!==data) throw Error('integrity')
+      this.mark(st,head,sha(data),this.generation())
+    })
+  }
+  private mark(st:State,head:Head,hash:string,generation:number){
+    const result=this.db.prepare(`UPDATE cloud_state SET rev=?,local=?,at=?,generation=?,error='',checked=?
+      WHERE app=? AND pub=? AND rev=?`).run(head.rev,hash,head.updated,generation,Date.now(),this.app,st.pub,st.rev)
+    if(!result.changes) throw Error('conflict')
+  }
+  // Read both independent copies without restoring, creating or modifying a record.
+  async verify(wire:Wire){
+    const st=this.state()
+    if(!st||st.pub!==wire.pub) throw Error('keychain')
+    const head:Head=await wire.request('/head')
+    if(!head.digest) throw Error('missing')
+    if(head.rev!==st.rev) throw Error('conflict')
+    for(const path of ['/pull','/recover']){
+      const copy=await wire.request(path)
+      if(copy.head.rev!==head.rev||copy.head.digest!==head.digest) throw Error('conflict')
+      if(sha(await wire.open(copy.sealed,head))!==st.local) throw Error('integrity')
+    }
+    const current=this.transaction(()=>sha(JSON.stringify(this.snapshot())))
+    if(current!==st.local||this.state()?.rev!==head.rev) throw Error('changed')
+    return head.rev
+  }
+  async erase(wire:Wire){
+    const st=this.state()
+    if(!st||st.pub!==wire.pub) throw Error('keychain')
+    const head=await wire.request('/head')
+    if(head.rev!==st.rev) throw Error('conflict')
+    const result=await wire.request('/purge',JSON.stringify({rev:head.rev}))
+    if(result.rev!==head.rev+1) throw Error('remote')
+    this.db.prepare("UPDATE cloud_state SET rev=?,local='',enabled=0,at=0,checked=0,error='',generation=-1 WHERE app=?").run(result.rev,this.app)
+  }
+  async sync(wire:Wire,mode:'push'|'pull'|'recover'|'auto'){
+    if(this.busy) throw Error('busy')
+    const st=this.state()
+    if(!st||(!st.enabled&&(mode==='push'||mode==='auto'))) throw Error('disabled')
+    if(st.pub!==wire.pub) throw Error('keychain')
+    if(mode==='auto'&&Date.now()-st.checked<(st.error?120000:60000)) return
+    this.busy=true
+    try{
+      if(mode==='auto'&&st.at&&st.generation===this.generation()&&this.graphReady()&&!st.error){
+        this.db.prepare('UPDATE cloud_state SET checked=? WHERE app=?').run(Date.now(),this.app)
+        return
+      }
+      const head:Head=await wire.request('/head')
+      if(!Number.isSafeInteger(head.rev)||head.rev<st.rev) throw Error('conflict')
+      if(mode==='pull'||mode==='recover'){
+        if(!head.digest) throw Error('missing')
+        const remote=await wire.request('/'+mode)
+        if(remote.head.rev!==head.rev||remote.head.digest!==head.digest) throw Error('conflict')
+        this.install(await wire.open(remote.sealed,head),st,head)
+      }else{
+        const {data,generation}=this.transaction(()=>({data:JSON.stringify(this.snapshot()),generation:this.generation()}))
+        const hash=sha(data)
+        if(head.rev!==st.rev){
+          // An interrupted commit may already have succeeded. Adopt it only
+          // after checking that the exact encrypted snapshot is ours.
+          if(!head.digest) throw Error('conflict')
+          const remote=await wire.request('/pull')
+          if(sha(await wire.open(remote.sealed,head))!==hash) throw Error('conflict')
+          this.mark(st,head,hash,generation)
+        }else if(!head.rev||hash!==st.local){
+          if(!head.rev&&!this.rooms().length) throw Error('scope')
+          const sealed=await wire.seal(data,head.rev+1)
+          if(!this.state()?.enabled||this.generation()!==generation) throw Error('changed')
+          const updated=await wire.request('/push',sealed)
+          if(updated.rev!==head.rev+1||updated.digest!==sha(sealed)) throw Error('integrity')
+          this.mark(st,updated,hash,generation)
+        }else this.mark(st,head,hash,generation)
+      }
+      if(!this.graphReady()){
+        try{saveGraph(this.db,await wire.request('/graph'))}catch{ /* offline vocabulary stays available */ }
+      }
+    }catch(e){
+      this.db.prepare('UPDATE cloud_state SET checked=?,error=? WHERE app=? AND rev=?').run(Date.now(),problem(e),this.app,st.rev)
+      throw e
+    }finally{this.busy=false}
+  }
+}

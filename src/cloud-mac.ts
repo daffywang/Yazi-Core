@@ -1,0 +1,100 @@
+import { execFileSync } from 'node:child_process'
+import { client,newSecret } from './cloud-wire.ts'
+import { MemoryCloud,problems,problem } from './cloud-memory.ts'
+
+type Keys={getPassword:()=>string|null,setPassword:(value:string)=>void}
+function useKey(store:Keys,cloud:MemoryCloud,create=false){
+  const saved=store.getPassword()
+  if(!saved&&(!create||cloud.state())) throw Error('keychain')
+  const key=saved??newSecret()
+  const wire=client(key)
+  if(cloud.state()&&cloud.state()!.pub!==wire.pub) throw Error('keychain')
+  if(!saved){
+    store.setPassword(key)
+    if(store.getPassword()!==key) throw Error('keychain')
+  }
+  return wire
+}
+export function cloudStatus(cloud:MemoryCloud){
+  const s=cloud.state()
+  const status=s?.enabled?'开启':'关闭'
+  const saved=s?.at?' · 已同步版本 '+s.rev+' · '+new Date(s.at).toLocaleString():' · 尚无已验证的本机同步'
+  console.log('语义回忆 · '+(cloud.graphReady()?'Vectorize 主题图已缓存':'本机主题词库')+' · 人物关系随已保存的经历更新')
+  console.log('Cloudflare 加密备份 · '+status+saved+(s?.error?' · '+(problems[s.error]??'待检查'):''))
+  if(s?.enabled&&s.error==='pending') console.log('设备公钥 '+s.pub)
+}
+export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,running:boolean){
+  try{
+    if(command==='--cloud-off'){
+      cloud.disable()
+      console.log('已停止后续同步，原有云端密文和本机记忆保留。')
+      return
+    }
+    if(command==='--cloud-import'){
+      if(running) throw Error('locked')
+      const recovery=execFileSync('/usr/bin/osascript',['-e',
+        'text returned of (display dialog "在本机输入鸭仔恢复密钥，不要发给他人" default answer "" with hidden answer)'],
+        {encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
+      if(!recovery.startsWith('YZ2-')) throw Error('recovery')
+      const key=recovery.slice(4)
+      const wire=client(key)
+      const local=keys.getPassword()
+      if(local&&local!==key||cloud.state()&&cloud.state()!.pub!==wire.pub) throw Error('keychain')
+      const head=await wire.request('/head')
+      if(!head.digest) throw Error('missing')
+      keys.setPassword(key)
+      if(keys.getPassword()!==key) throw Error('keychain')
+      cloud.attach(wire.pub,false)
+      console.log('恢复密钥已验证，尚未加载数据。请用 --cloud-pull 从 D1 同步或 --cloud-restore 从 R2 恢复。')
+      return
+    }
+    const wire=useKey(keys,cloud,command==='--cloud-on')
+    if(command==='--cloud-key'){
+      if(!process.stdin.isTTY) throw Error('keychain')
+      execFileSync('/usr/bin/pbcopy',[],{input:'YZ2-'+keys.getPassword()!,stdio:['pipe','ignore','ignore']})
+      console.log('恢复密钥已复制到剪贴板。立即存入私人密码管理器并清空剪贴板。不要发给任何人或贴到聊天中。')
+      return
+    }
+    if(command==='--cloud-on'){
+      cloud.attach(wire.pub,true)
+      console.log('设备公钥 '+wire.pub)
+      console.log('只登记上面的公钥。请另行使用 --cloud-key 保存恢复密钥。云端只接收加密快照。')
+    }
+    if(command==='--cloud-verify'){
+      const rev=await cloud.verify(wire)
+      console.log('已分别从 D1、R2 取回并解密版本 '+rev+'，均与本机记忆一致。未修改数据。')
+      return
+    }
+    if(command==='--cloud-erase'){
+      if(running) throw Error('locked')
+      await cloud.erase(wire)
+      console.log('已移除当前云端快照并停止同步，保留设备密钥和本机记忆。')
+      return
+    }
+    const mode=command==='--cloud-restore'?'recover':command==='--cloud-pull'?'pull':'push'
+    if(mode!=='push'&&running) throw Error('locked')
+    await cloud.sync(wire,mode)
+    cloudStatus(cloud)
+  }catch(e){
+    const reason=problem(e)
+    if(reason==='pending'&&command==='--cloud-on'){
+      console.log('等待公钥登记。登记后后台会自动同步。只有公钥可以回传。')
+      return
+    }
+    throw Error('cloud:'+reason)
+  }
+}
+export function scheduleCloud(cloud:MemoryCloud,keys:Keys){
+  let job:Promise<void>|undefined,active=true
+  const check=()=>{
+    const s=cloud.state()
+    if(!active||job||!s?.enabled||Date.now()-s.checked<(s.error?120000:60000)) return
+    job=Promise.resolve().then(()=>cloud.sync(useKey(keys,cloud),'auto'))
+      .catch(e=>{console.warn('云备份 · '+problems[problem(e)])})
+      .finally(()=>{job=undefined})
+  }
+  const timer=setInterval(check,20000)
+  timer.unref()
+  check()
+  return async()=>{active=false;clearInterval(timer);await job}
+}
