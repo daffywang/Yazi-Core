@@ -1,5 +1,5 @@
 import { voiceDirection } from './character.ts'
-import { listeningIntent, pendingFragment, canContinue, RecentCharacters } from './listening.ts'
+import { listeningIntent, pendingFragment, inlineHandover, type ListeningThread, canContinue, RecentCharacters } from './listening.ts'
 import { timings, measure, elapsed } from './reply-timing.ts'
 import { archiveCommand } from './memory-archive.ts'
 import { linkToken, linkMessage } from './linked-memory.ts'
@@ -175,15 +175,19 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const refKey=grant.id+':'+event.sender
       const initial=friend?.listeningSession(now)
       const intent=(initial||/[她他]/.test(text))?listeningIntent(text):undefined
-      const fragment=initial?.waiting?pendingFragment(text,!!(dm||group?.mentioned)):undefined
-      const listenCue=initial?!!intent||!!fragment:!!friend&&intent==='person'&&
+      const explicit=!!(dm||group?.mentioned)
+      const ending=initial?.waiting?inlineHandover(text,explicit):undefined
+      const fragment=initial?.waiting&&!ending?pendingFragment(text,explicit):undefined
+      const listenCue=initial?!!intent||!!fragment||!!ending:!!friend&&intent==='person'&&
         !!characters.get(refKey,now,friend.revision(),rule?.id,friend.verifiedRole())
       let waited=0
       let queued=false
       let conversationStamp=stamp
       let success=false
       try{
-        if(turn&&group&&!group.mentioned&&queue.continues(turn)&&text.length<=120&&
+        // Do not put a correction behind the very answer it invalidates.
+        const editing=initial?.answering&&(fragment||ending)
+        if(turn&&group&&!group.mentioned&&!editing&&queue.continues(turn)&&text.length<=120&&
           !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
           !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&(queuedQuestion(text)||listenCue)){
           pathTaken='followup'
@@ -272,19 +276,35 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         }
         // Snapshot permission at receipt. A queued message cannot inherit a later grant.
         const policy=!localTurn&&access&&(gpt||drawing)?access.policy(now):undefined
-        // Use the same durable event claim as media to reject QQ replays.
-        // No model call, outgoing message or automatic note for a held line.
-        const hold=initial?.waiting&&plain&&!plan&&!drawing&&!archive&&(dm||direct||follow)&&
-          !introduction(clean(event.text))&&!commandText(event.text)?
-          (reason==='name'?pendingFragment(event.text,true):fragment):undefined
-        const finishing=initial&&plain&&!plan&&!drawing&&!localTurn&&listeningIntent(event.text)==='finish'?initial:undefined
-        const claim=revision!==undefined?finishing?.claimFinish(revision,rule?.id):undefined
+        // Held lines and inline handovers both need the durable event claim.
+        // A held line alone never invokes a model or creates an automatic note.
+        const accepting=initial?.waiting&&plain&&!blocked&&!plan&&!drawing&&!archive&&!localTurn&&
+          (dm||direct||follow)&&!introduction(clean(event.text))&&!commandText(event.text)
+        const inline=accepting?(reason==='name'?inlineHandover(event.text,true):ending):undefined
+        const hold=accepting&&!inline?(reason==='name'?pendingFragment(event.text,true):fragment):undefined
+        // Only the final cue is an incoming question. The preceding story is
+        // private input to this listener, never a note, command or GPT prompt.
+        if(inline)event.text=inline.cue
+        const kindOfReply=initial&&plain&&!blocked&&!plan&&!drawing&&!localTurn&&listeningIntent(event.text)
+        let claim:ReturnType<ListeningThread['claimFinish']>
+        if(initial&&(kindOfReply==='finish'||kindOfReply==='advice')){
+          event.claimListening=()=>{
+            if(!selected()||revision===undefined||initial!==friend?.listeningSession(clock())||
+              friend.revision()!==revision||directory.lookup(kind,id)?.id!==grant.id){
+              explain('changed')
+              return false
+            }
+            if(inline)initial.apply(inline.fragment,revision,rule?.id)
+            claim=initial.claimFinish(revision,rule?.id,kindOfReply)
+            if(!claim){explain('duplicate');return false}
+            if(group&&member&&initial.waiting)attention.listeningLine(event.sender,clock(),rule.id)
+            try{seq=access?.receiving(grant.id,now)??0}catch{}
+            return true
+          }
+        }
         const media=blocked?async():Promise<'sent'>=>{
           await reply('这段话可能含有敏感信息，未发往云端，也没有加入倾听。去掉敏感内容再说吧。')
           return 'sent'
-        }:finishing&&!claim?async()=>{
-          explain('duplicate')
-          return 'ignored' as const
         }:hold&&initial?async()=>{
           if(selected()&&initial===friend?.listeningSession(clock())&&revision!==undefined&&
             directory.lookup(kind,id)?.id===grant.id&&friend.revision()===revision){
@@ -367,9 +387,14 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
             explain('expired')
             throw Error('expired reply')
           }
-          if((initial&&listenCue&&initial!==friend?.listeningSession(clock()))||(claim&&!claim.current())){
+          if(initial&&(listenCue||claim)&&(initial!==friend?.listeningSession(clock())||
+            (group&&directory.groupRule(grant.id)?.id!==rule?.id))){
             explain('changed')
             throw Error('listening session changed')
+          }
+          if(claim&&!claim.current()){
+            explain('revised')
+            throw Error('listening content changed')
           }
           if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole())){
             explain('changed')
@@ -417,7 +442,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           if(ack&&!closed&&dm&&access) access.personal.markRead(grant.id,ack)
         }
         let seq=0
-        if(!localTurn&&!hold&&(!finishing||claim)) try{seq=access?.receiving(grant.id,now)??0}catch{}
+        if(!localTurn&&!hold&&!event.claimListening) try{seq=access?.receiving(grant.id,now)??0}catch{}
         let state:Delivery='failed'
         if(turn&&!queued&&(direct||follow)&&!media&&!localTurn&&!event.photo&&!archive)queue.begin(turn)
         const timing={total:0,queue:waited,local:0,gpt:0}

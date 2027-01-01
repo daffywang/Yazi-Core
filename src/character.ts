@@ -60,11 +60,15 @@ export type Voice={verified?:string,listen?:boolean}
 // Only a stand-alone handover can re-use a listening turn. Questions with
 // their own subject, photos, explicit tools and longer requests route normally.
 export function adviceFollowUp(text:string){
-  const q=text.trim().replace(/^小?鸭仔[，,！!：: ]*/,'').replace(/[呀啊呢吗嘛吧啦~～。！？!? ]+$/,'')
+  const raw=text.trim().replace(/^小?鸭仔[，,！!：: ]*/,'')
+  if(/^(?:那|所以)?[，, ]*你说呢[~～。！？!? ]*$/.test(raw))return true
+  const q=raw.replace(/[呀啊呢吗嘛吧啦~～。！？!? ]+$/,'')
+  if(/^(?:那|所以)?[，, ]*(?:你觉得我(?:现在)?(?:应该|该|要)?怎么(?:做|办)|我(?:现在)?(?:应该|该|要)怎么做|(?:换成|如果是)你[，, ]*你?会怎么(?:办|做|选|处理))$/.test(q))return true
   return /^(?:那|好|好了|我说完了)?[，, ]*(?:现在|这下)?你?(?:(?:可以|能)?给我?(?:一?点|个|些|一些|几个)?(?:建议|意见|办法)了?|帮我(?:想个办法|出个主意)|怎么看|觉得|有什么建议|说说你的看法|该怎么办|我(?:具体|现在)?(?:应该|该)?怎么办)$/.test(q)
 }
 
 export function asksForAdvice(line:string){
+  if(adviceFollowUp(line))return true
   const actual=line.replace(quoted,'').replace(/(?:等我|听我)(?:讲|说)完[，, ]*再(?:给我?|提)(?:点)?(?:建议|意见)/g,'先听我说')
   const words=actual.split(/[，,。！？?!；;\n]|但是|不过|可是|然后|但/)
   for(const clause of words.reverse()){

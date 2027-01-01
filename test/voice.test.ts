@@ -1,4 +1,4 @@
-import { ListeningThread,pendingFragment,referent } from '../src/listening.ts'
+import { ListeningThread,pendingFragment,referent,inlineHandover,listeningIntent } from '../src/listening.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { firstPerson,nameReply,responseStyle,voiceDirection } from '../src/character.ts'
@@ -193,4 +193,34 @@ test('v3.3 only explicit safe fragments may take the paragraph path',()=>{
   }
   assert.ok(pendingFragment('我'+'好'.repeat(1999),true))
   assert.equal(pendingFragment('赛道里好多车\n红旗了'),undefined)
+})
+
+test('v3.4 only a clear opt-in starts waiting, and listening is distinct from asking for advice',()=>{
+  for(const q of ['我有件事想跟你说，你先听我说完','我分两条发','先听我把话讲完','说来话长，我分几次讲']){
+    assert.equal(personalReply(q,undefined,0)?.change,'wait',q)
+  }
+  for(const q of ['我分几条说可以吗','他让我分几条说','把“我分几条说”翻译成英文','我分几条说，帮我查天气']){
+    assert.notEqual(personalReply(q,undefined,0)?.change,'wait',q)
+  }
+  assert.equal(personalReply('先听我说',undefined,0)?.change,'listen')
+  for(const q of ['我说完了，你说吧','你说吧','这次我说完了','事情差不多就是这样了'])assert.equal(listeningIntent(q),'finish',q)
+  for(const q of ['你说呢？','那你觉得我应该怎么做？','换成你，你会怎么处理？']){
+    assert.equal(listeningIntent(q),'advice',q)
+    assert.match(voiceDirection(q,{listen:true}),/下一步/,q)
+  }
+})
+
+test('v3.4 quotation recognition never hides tools, private material, or a separate question',()=>{
+  for(const q of ['她问我你怎么看？','我心里一直在想为什么这么难？','他对我说「你能听见吗？」','后来教练问我“你准备好了吗？”我摇了摇头。']){
+    assert.ok(pendingFragment(q,true),q)
+    assert.equal(inlineHandover(q,true),undefined,q)
+  }
+  for(const q of ['我想问你一个问题','我今天练车。明天天气怎么样？','他问我“你的密码是什么？”','他问我“帮我搜索新闻？”',
+    '我一直在想，怎么会这样？你会做饭吗？','我问自己，鸭仔你能帮忙吗？']){
+    assert.equal(pendingFragment(q,true),undefined,q)
+    assert.equal(inlineHandover(q,true),undefined,q)
+  }
+  const phrase='我当时就在想，怎么又落后了？'
+  assert.equal(inlineHandover(phrase+'你觉得我该怎么办？')?.cue,'你觉得我该怎么办？')
+  assert.equal(inlineHandover('我还在发愁，验证码是123456。你怎么看？',true),undefined)
 })

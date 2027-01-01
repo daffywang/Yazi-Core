@@ -14,7 +14,8 @@ export function canContinue(question:string,answer:string){
 // links or operations into fragments just because a listener is active.
 type Turn={question:string,reply:string,omitted?:true}
 export type ListeningIntent='advice'|'finish'|'person'|'story'|'reset'
-const finish=/^(?:我|这回我)?(?:说完了|讲完了|说完啦|讲完啦)(?:[，, ]*你(?:说吧|说说|可以回了))?$|^(?:好了[，, ]*)?(?:你说吧|我说好了|轮到你了|你可以回了|你听懂了吗|你听明白了吗)$/
+const closing=/^(?:(?:事情|情况|经过|整个过程)?(?:大概|差不多)?就是这样(?:了)?|以上就是全部(?:经过)?|我就说到这(?:里|儿)了)$/
+const finish=/^(?:我|这回我|这次我)?(?:说完了|讲完了|说完啦|讲完啦)(?:[，, ]*你(?:说吧|说说|可以回了))?$|^(?:好了[，, ]*)?(?:你说吧|我说好了|轮到你了|你可以回了|你听懂了吗|你听明白了吗)$/
 const person=/^(?:那|所以)?[，, ]*([她他])(?:是(?:谁|哪位|你(?:的)?谁|我(?:的)?谁|我什么人|你什么人)|(?:和|跟)(?:我|你)(?:是)?什么关系)(?:来着)?$/
 const fresh=/^(?:换个话题|换个事|说点别的|刚才那段别算|刚才那段算了|重新说|我重新说|我从头说)$/
 const narrative=/^(?:我|刚才|刚刚|上周|前天|早上|下午|晚上|差一点|当时|今天|昨天|最近|其实|还有|然后|后来|接着|最后|结果|可是|不过|但是|所以|因为|而且|只是|明明|本来|原本|还好|尤其|关键是|最难过|让我|那天|那时候|一开始|没想到|说错了|不对|不是|更正一下|准确地说|应该是|他|她|这次|那次|第一|第二|第三|第四|师傅猫|蛤蟆子)/
@@ -26,7 +27,7 @@ export function listeningIntent(text:string,explicitWait=false):ListeningIntent|
   if(!safe(raw)||!raw)return
   const line=raw.replace(/[呀啊呢~～。！？!? ]+$/,'')
   if(adviceFollowUp(raw))return 'advice'
-  if(finish.test(line))return 'finish'
+  if(finish.test(line)||closing.test(line))return 'finish'
   if(person.test(line))return 'person'
   if(fresh.test(line))return 'reset'
   if(humanDirected.test(line)||dialogStop.test(line)||request.test(line)||control.test(line)||
@@ -40,14 +41,27 @@ type Fragment={kind:'add'|'topic'|'replace',body:string}|{kind:'undo'}
 const topic=/^(?:换个话题|换个事|说点别的|我?重新说|我从头说)[，,。:：\s]+/
 const replace=/^(?:(?:刚才那句|上(?:一)?句)(?:我?说错了)?[，, ]*(?:改成|改为|应该是)|更正上一句)[，,:：\s]*/
 const undo=/^(?:我?撤回上一句|刚才那句不算|上一句作废)[。！! ]*$/
+// Hide attributed questions only for intent detection. Keep the real words
+// for privacy and tool checks, and as data in the on-device prompt.
+const attribution=/(?:问我|问自己|问了我|问了句|对我说|(?:我|他|她|朋友|教练|师傅猫|蛤蟆子)(?:说|问)|我(?:当时|心里|一直|就|还|也|忍不住){0,4}(?:在想|想着|想不通|想))[，,：: ]*$/
+function narration(line:string){
+  const reported=line.replace(/“[^“”\n]*”|「[^「」\n]*」|『[^『』\n]*』|"[^"\n]*"/g,
+    (part:string,index:number)=>attribution.test(line.slice(0,index))?'转述':part)
+  // Only consume the single clause attributed to a speaker. Keep questions
+  // after it visible, including a direct request for Yazi's opinion.
+  return reported.replace(/(问我|问自己|问了我|问了句|在想|想着|想不通)[，,：: ]*([^，,：:。！？?!；;\n]{1,180})[？?]/g,
+    (part:string,cue:string,words:string)=>words.includes('鸭仔')?part:cue+'转述')
+    .replace(/没什么(?=进展|变化|好说|大不了|精神|胃口|问题|效果|事)/g,'没')
+}
+
 function plainStory(raw:string){
   const flat=raw.replace(/[\r\n]+/g,' '),compact=raw.replace(/\s+/g,'')
   if(!compact||sensitive.test(flat)||sensitive.test(compact)||unsafe.test(flat)||unsafe.test(compact))return false
   if(/约定|记录|记忆|上下文|已过期|未开启|无权|授权|上限|暂时不可用/.test(compact))return false
   return raw.split(/[\r\n]+/).every(line=>{
-    const q=line.trim()
+    const q=line.trim(),spoken=narration(q)
     return !humanDirected.test(q)&&!dialogStop.test(q)&&!control.test(q)&&!request.test(q)&&
-      !question.test(q)&&!adviceFollowUp(q)&&!finish.test(q)&&!fresh.test(q)
+      !question.test(spoken)&&!adviceFollowUp(spoken)&&!finish.test(q)&&!closing.test(q)&&!fresh.test(q)
   })
 }
 export function pendingFragment(text:string,explicit=false):Fragment|undefined{
@@ -58,9 +72,28 @@ export function pendingFragment(text:string,explicit=false):Fragment|undefined{
   const body=(kind==='topic'?raw.replace(topic,''):kind==='replace'?raw.replace(replace,''):raw).trim()
   if(kind==='add'){
     if(!explicit&&!narrative.test(body))return
-    if(safe(raw)&&listeningIntent(raw,true)!=='story')return
+    if(safe(raw)&&listeningIntent(narration(raw),true)!=='story')return
   }
   if(plainStory(body))return {kind,body}
+}
+
+// Only a standalone handover at the end of an otherwise safe paragraph can
+// close it. Ignore commas inside attributed speech and independent requests.
+export function inlineHandover(text:string,explicit=false){
+  if(text.length>2000||text.length<4)return
+  const line=text.trim().replace(/^小?鸭仔[，,！!：: ]*/,'')
+  const whole=listeningIntent(line)
+  if(whole==='finish'||whole==='advice')return
+  for(let i=Math.max(1,line.length-48);i<line.length;i++){
+    if(!/[，,。！？!?；;\r\n]/.test(line[i]))continue
+    const cue=line.slice(i+1).trim()
+    const kind=listeningIntent(cue)
+    if(kind!=='finish'&&kind!=='advice')continue
+    const body=line.slice(0,i+1).trim().replace(/[，,；;]+$/,'')
+    if(attribution.test(body)||/[“「『"]$/.test(body))return
+    const fragment=pendingFragment(body,explicit)
+    if(fragment&&fragment.kind!=='undo')return {cue,fragment}
+  }
 }
 
 export type Focus='师傅猫'|'蛤蟆子'|'unclear'
@@ -137,21 +170,22 @@ export class ListeningThread{
     return this.turns.map(t=>({...t}))
   }
   private finished=false
-  private pending?:symbol
+  private pending:{finish?:symbol,advice?:symbol}={}
+  get answering(){return !!(this.pending.finish||this.pending.advice)}
   private changed(){
     this.finished=false
-    this.pending=undefined
+    this.pending={}
   }
   clear(){this.turns=[];this.changed()}
 
   // A failed QQ send releases this claim. Editing while a reply is being
   // generated invalidates the outdated answer before it can be delivered.
-  claimFinish(revision:number,rule?:number){
+  claimFinish(revision:number,rule?:number,kind:'finish'|'advice'='finish'){
     this.sync(revision,rule)
-    if(this.finished||this.pending)return
-    const token=this.pending=Symbol()
-    const current=()=>this.pending===token
-    return {current,release:()=>{if(current())this.pending=undefined}}
+    if(this.pending[kind]||kind==='finish'&&this.finished)return
+    const token=this.pending[kind]=Symbol()
+    const current=()=>this.pending[kind]===token
+    return {current,release:()=>{if(current())delete this.pending[kind]}}
   }
   private sync(revision:number,rule?:number){
     if(this.revision!==revision||this.rule!==rule)this.clear()
@@ -173,7 +207,10 @@ export class ListeningThread{
   append(question:string,reply:string,revision:number,rule?:number){
     if(!canContinue(question,reply)){this.clear();return}
     this.sync(revision,rule)
-    this.changed()
+    // In conversational mode earlier replies commit in the DM queue before
+    // the pending question runs. They are its context, not later corrections.
+    if(this.waiting)this.changed()
+    else this.finished=false
     this.store({question,reply})
   }
   private store(turn:Turn){

@@ -17,7 +17,7 @@ type Turn={question:string,reply:string}
 export type ModelInput={voice?:Voice,question:string,facts:string[],friend?:string[],history?:Turn[],social?:SocialCue}
 export type Model=(input:ModelInput)=>Promise<string>
 export type Event=DirectEvent & {group:string,mentioned:boolean}
-export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo,allowListening?:boolean}
+export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo,allowListening?:boolean,claimListening?:()=>boolean}
 type Options={listeningHistory?:(sender:string,person:boolean)=>{history:Turn[],verified?:string,focus?:Focus}|undefined,localContext?:(sender:string,query:string)=>{friend:string[],voice?:Voice},grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type LocalCommand=(text:string)=>string|undefined
 type MediaReply=()=>Promise<'sent'|'unknown'|'ignored'|'duplicate'>
@@ -98,6 +98,9 @@ export class Core {
       this.db.prepare('UPDATE events SET state=? WHERE id=?').run(state,id)
       return state
     }
+    // A replay must not append the last paragraph to a different session.
+    // Capture it after the durable claim and before yielding to a model.
+    if(e.claimListening&&!e.claimListening())return finish('ignored')
     if(media){
       try{return finish(await media())}catch{return finish('unknown')}
     }
@@ -195,6 +198,7 @@ export class Core {
     // different GPT thread. Its short turns go only to the on-device model.
     const intent=event.allowListening&&!photo&&listeningIntent(text)
     const listening=intent&&this.cfg.listeningHistory?.(sender,intent==='person')
+    if(event.claimListening&&!listening)return '这次倾听已结束。'
     if(listening){
       const {history,verified}=listening
       if(intent==='reset')return '好，从这里重新听。'
