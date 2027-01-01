@@ -20,8 +20,8 @@ export const examples=[
   '订阅机票 SFO 到 PVG 2027-01-15 单程 低于600美元',
   '订阅新闻 Cloudflare 每6小时',
   '订阅天气 旧金山 降雨概率达到60%',
-  '我的订阅 · 检查订阅 #1 · 取消订阅 #1 · 我的提醒',
-  '首次立即检查，默认每6小时。QQ 回复窗口外通过 Mac 提醒。'
+  '我的订阅 · 检查订阅 #1 · 取消订阅 #1 · 订阅结果',
+  '首次立即检查，默认每6小时。仅在本机记录，按需查看。'
 ].join('\n')
 export function parseWatch(text:string,now:number):Watch|string{
   const every=/\s*每\s*(\d+)\s*小时[。 ]*$/.exec(text)
@@ -44,7 +44,7 @@ export function parseWatch(text:string,now:number):Watch|string{
     const match=/低于\s*(?:US\$|\$)?\s*(\d{1,6})(?:美元|美金|USD|刀)?[。 ]*$/i.exec(value)
     const route=airports(value)
     if(!match||!route||!Number(match[1])||/元人民币|人民币|欧元|日元|CNY|EUR/i.test(value))
-      return '按美元行程总价提醒。示例「'+examples.split('\n')[0]+'」。'
+      return '按美元行程总价筛选。示例「'+examples.split('\n')[0]+'」。'
     const plan=planFlight(route,value.slice(0,match.index),undefined,now)
     if('notice' in plan) return plan.notice+' 请补齐后重发整条订阅。'
     return {hours,spec:{kind:'fare',trip:plan.flight,below:+match[1]},label:flightTitle(plan.flight)+' < US$'+Number(match[1])}

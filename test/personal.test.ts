@@ -14,7 +14,7 @@ const fare=(price:number):SearchResult=>({text:'offers',fare:{price,line:'US$'+p
 function bot(t:any,lookup:Lookup=async()=>fare(550)){
   const folder=mkdtempSync(join(tmpdir(),'yazi-personal-'))
   const file=join(folder,'access.sqlite')
-  let now=start,n=0,notifications=0,fail=false
+  let now=start,n=0,fail=false
   const sent:{scope:string,targetId:string,text:string}[]=[],prompts:string[]=[],queries:string[]=[]
   const dir=new Directory(file,'bot')
   for(const who of ['alice','bob','room']){
@@ -27,7 +27,6 @@ function bot(t:any,lookup:Lookup=async()=>fare(550)){
   const launch=()=>combined({app:'bot',path:':memory:',access,clock:()=>now,
     gpt:async q=>{prompts.push(q);return 'GPT'},model:async()=> 'LOCAL',
     lookup:async(q,ok)=>{queries.push(JSON.stringify(q));return lookup(q,ok)},
-    notify:()=>{notifications++},
     weather:async()=>({day:'2027-01-01',chance:60,timezone:'America/Los_Angeles'}),
     send:async(to,text)=>{
       if(fail) throw Error('unknown')
@@ -35,7 +34,7 @@ function bot(t:any,lookup:Lookup=async()=>fare(550)){
     }})
   let hub=launch()
   t.after(()=>{hub.close();dir.close();access.close();rmSync(folder,{force:true,recursive:true})})
-  return {dir,sent,prompts,queries,notifications:()=>notifications,fail:(flag:boolean)=>{fail=flag},
+  return {dir,sent,prompts,queries,fail:(flag:boolean)=>{fail=flag},
     advance:(hours:number)=>{now+=hours*3600000},tick:()=>hub.check(),
     restart(){hub.close();access.close();access=new Directory(file,'bot');hub=launch()},
     async post(content:string,user='alice',group=false,id=String(++n)){
@@ -81,7 +80,7 @@ test('sensitive notes refused, replay after deletion cannot restore deleted data
   assert.equal(b.prompts.length,0)
 })
 
-test('subscription restricted to authorized search-enabled owner, persisted and no duplicate notifications',async t=>{
+test('subscription restricted to authorized search-enabled owner, persisted and no duplicate results',async t=>{
   let price=610
   const b=bot(t,async()=>fare(price))
   assert.match(await b.post(flight,'bob'),/本人私聊/)
@@ -94,22 +93,23 @@ test('subscription restricted to authorized search-enabled owner, persisted and 
   assert.match(await b.post('我的订阅'),/610/)
   assert.doesNotMatch(await b.post('我的订阅','bob'),/610|SFO/)
   b.restart()
+  const count=b.sent.length
   price=560
   b.advance(1)
   await b.tick()
-  assert.equal(b.notifications(),1)
+  assert.equal(b.sent.length,count)
   assert.equal(b.dir.personal.stats(1).unread,1)
-  assert.match(await b.post('测试连接'),/未读订阅/)
+  assert.doesNotMatch(await b.post('测试连接'),/未读|订阅|560/)
   assert.doesNotMatch(await b.post('我的提醒','bob'),/560/)
   assert.match(await b.post('我的提醒'),/560/)
   assert.equal(b.dir.personal.stats(1).unread,0)
   b.advance(1)
   await b.tick()
-  assert.equal(b.notifications(),1)
+  assert.equal(b.dir.personal.stats(1).unread,0)
   price=540
   b.advance(1)
   await b.tick()
-  assert.equal(b.notifications(),2)
+  assert.equal(b.dir.personal.stats(1).unread,1)
   assert.match(await b.post('取消订阅 #1'),/已取消/)
   assert.deepEqual(b.dir.personal.stats(1),{count:0,unread:0})
   b.advance(1)
@@ -117,22 +117,28 @@ test('subscription restricted to authorized search-enabled owner, persisted and 
   assert.equal(b.queries.length,4)
 })
 
-test('one delayed result is tied to the original DM and blocked after the reply window',async t=>{
+test('checks never send to QQ even inside the reply window or after a restart',async t=>{
   let price=550
   const b=bot(t,async()=>fare(price))
   await b.post(flight)
   await b.tick()
-  assert.equal(b.sent.length,2)
-  assert.match(b.sent[1].text,/550/)
-  assert.equal(b.sent[1].targetId,'alice')
-  assert.equal(b.sent[1].scope,'c2c')
-  assert.equal(b.dir.personal.stats(1).unread,0)
+  assert.equal(b.sent.length,1)
+  assert.doesNotMatch(b.sent[0].text,/550/)
+  assert.equal(b.dir.personal.stats(1).unread,1)
   price=525
   await b.post('检查订阅 #1')
+  await b.tick()
+  b.restart()
   b.advance(1)
   await b.tick()
-  assert.equal(b.sent.length,3)
-  assert.equal(b.notifications(),1)
+  assert.equal(b.sent.length,2)
+  assert.doesNotMatch(await b.post('你好'),/订阅|提醒|550|525/)
+  const results=await b.post('订阅结果')
+  assert.match(results,/550/)
+  assert.match(results,/525/)
+  assert.equal(b.sent.at(-1)!.targetId,'alice')
+  assert.equal(b.sent.at(-1)!.scope,'c2c')
+  assert.equal(b.dir.personal.stats(1).unread,0)
 })
 
 test('QQ send failure leaves alert available without retries or lost acknowledgments',async t=>{
@@ -141,7 +147,7 @@ test('QQ send failure leaves alert available without retries or lost acknowledgm
   b.fail(true)
   await b.tick()
   await b.tick()
-  assert.equal(b.notifications(),1)
+  assert.equal(b.sent.length,1)
   await b.post('我的提醒')
   assert.equal(b.dir.personal.stats(1).unread,1)
   b.fail(false)
@@ -159,7 +165,6 @@ test('cancel and search revocation suppress in-flight subscription results',asyn
     else b.dir.configure({search:false},start)
     wait.resolve(fare(520))
     await tick
-    assert.equal(b.notifications(),0)
     assert.equal(b.dir.personal.stats(1).unread,0)
     assert.doesNotMatch(JSON.stringify(b.sent),/520/)
     b.advance(2)
@@ -176,12 +181,13 @@ test('news uses dated matching results only, de-duplicates URLs and supports sto
   ]}))
   await b.post('订阅新闻 Cloudflare 每2小时')
   await b.tick()
-  assert.match(b.sent.at(-1)!.text,/TODAY/)
+  assert.equal(b.sent.length,1)
+  assert.match(await b.post('订阅结果'),/TODAY/)
   assert.doesNotMatch(b.sent.at(-1)!.text,/OLD|unrelated/)
   b.advance(2)
   await b.tick()
   assert.equal(b.queries.length,2)
-  assert.equal(b.notifications(),0)
+  assert.equal(b.dir.personal.stats(1).unread,0)
   b.dir.disableGPT()
   b.advance(6)
   await b.tick()
@@ -195,10 +201,11 @@ test('weather threshold includes equality and repeated forecasts produce one upd
   const b=bot(t)
   assert.match(await b.post('订阅天气 旧金山 降雨概率达到60% 每1小时'),/已订阅/)
   await b.tick()
-  assert.match(b.sent.at(-1)!.text,/旧金山当地 2027-01-01 降水概率 60%/)
+  assert.equal(b.sent.length,1)
+  assert.match(await b.post('订阅结果'),/旧金山当地 2027-01-01 降水概率 60%/)
   b.advance(1)
   await b.tick()
-  assert.equal(b.notifications(),0)
+  assert.equal(b.dir.personal.stats(1).unread,0)
   assert.equal(b.dir.policy(start+3600000)?.searches,2)
   assert.equal(b.dir.policy(start+3600000)?.used,0)
 })

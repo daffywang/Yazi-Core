@@ -3,11 +3,11 @@ import { createHash } from 'node:crypto'
 import { sensitive } from './gpt-route.ts'
 import { examples, parseWatch, today, type Watch, type Progress } from './watch.ts'
 
-type Decision={answer:string,watch?:number,ack?:number}
+type Decision={answer:string,ack?:number}
 type Note={id:number,body:string}
 type Row={id:number,task:string,progress:string,due:number,status:string,revision:number}
 const time=(n:number)=>new Date(n).toLocaleString('zh-CN',{hour12:false})
-const subscriptions=/^(?:订阅|追踪|监控|取消订阅|停止追踪|检查订阅|我的订阅|我的提醒|查看提醒|我的追踪)/
+const subscriptions=/^(?:订阅|追踪|监控|取消订阅|停止追踪|检查订阅|我的订阅|我的提醒|查看提醒|订阅结果|查看订阅结果|我的追踪)/
 const longTerm=/^(?:(?:请|帮我|请帮我)?(?:长期|永久)记住|我的长期记忆|查看长期记忆|查询?记忆|忘记长期记忆|删除长期记忆|清空长期记忆|确认清空长期记忆)/
 export const commandText=(text:string)=>longTerm.test(text)||subscriptions.test(text)
 
@@ -45,9 +45,9 @@ export class Personal {
     const unread=this.db.prepare('SELECT count(*) AS n FROM alerts a JOIN watches w ON w.id=a.watch WHERE owner=? AND unread=1').get(owner)
     return {count:this.list(owner).length,unread:Number(unread?.n)}
   }
-  markRead(owner:number,id:number,one=false){
-    if(this.valid(owner)) this.db.prepare('UPDATE alerts SET unread=0 WHERE id '+(one?'=':'<=')+
-      ' ? AND watch IN (SELECT id FROM watches WHERE owner=?)').run(id,owner)
+  markRead(owner:number,id:number){
+    if(this.valid(owner)) this.db.prepare(`UPDATE alerts SET unread=0 WHERE id<=?
+      AND watch IN (SELECT id FROM watches WHERE owner=?)`).run(id,owner)
   }
   private memories(owner:number,text:string,explicit:boolean):Decision|undefined{
     const save=/^(?:请|帮我|请帮我)?(?:长期|永久)记住[：:\s]*([\s\S]*)$/.exec(text)
@@ -112,12 +112,12 @@ export class Personal {
   private subscription(owner:number,text:string,now:number,canStart:boolean):Decision{
     const ownerPolicy=this.db.prepare('SELECT grant_id FROM gpt_policy WHERE app=?').get(this.app)
     if(ownerPolicy?.grant_id!==owner&&!this.list(owner).length)
-      return {answer:'订阅和提醒仅供已开启搜索的本人私聊使用。'}
-    if(/^(?:我的|查看)提醒$/.test(text)){
+      return {answer:'订阅和结果仅供已开启搜索的本人私聊使用。'}
+    if(/^(?:(?:我的|查看)提醒|(?:查看)?订阅结果)$/.test(text)){
       const rows=this.db.prepare(`SELECT a.id,a.at,a.body,a.watch FROM alerts a JOIN watches w ON a.watch=w.id
         WHERE w.owner=? ORDER BY unread DESC, CASE WHEN unread THEN a.id ELSE -a.id END LIMIT 3`).all(owner) as
         {id:number,at:number,body:string,watch:number}[]
-      if(!rows.length) return {answer:'还没有提醒。发「我的订阅」查看检查进度。'}
+      if(!rows.length) return {answer:'暂时没有符合条件的结果。发「我的订阅」查看进度。'}
       return {answer:rows.map(r=>'#'+r.watch+' · '+time(r.at)+'\n'+r.body).join('\n\n'),ack:Math.max(...rows.map(r=>r.id))}
     }
     const rows=this.list(owner)
@@ -132,11 +132,11 @@ export class Personal {
       if(!row) return {answer:'没有找到这个订阅。'}
       if(action[1]!=='检查订阅'){
         this.db.prepare('DELETE FROM watches WHERE owner=? AND id=?').run(owner,row.id)
-        return {answer:'已取消订阅 #'+row.id+'，并删除相关提醒。'}
+        return {answer:'已取消订阅 #'+row.id+'，并删除相关结果。'}
       }
       if(!canStart) return {answer:'当前私聊的搜索授权未开启，无法检查。'}
       this.db.prepare("UPDATE watches SET due=?,revision=revision+1,status='待检查' WHERE id=?").run(now,row.id)
-      return {answer:'已安排检查 #'+row.id+'。可在「我的订阅」查看结果。',watch:row.id}
+      return {answer:'已安排检查 #'+row.id+'。发「我的订阅」看进度，发「订阅结果」看符合条件的记录。'}
     }
     if(text==='订阅帮助') return {answer:examples}
     if(!canStart) return {answer:'只有已开启搜索的本人私聊可创建订阅。'}
@@ -147,7 +147,7 @@ export class Personal {
     if(rows.length>=10) return {answer:'已有 10 个订阅，请先取消不用的订阅。'}
     const id=Number(this.db.prepare('INSERT INTO watches(owner,task,due) VALUES(?,?,?)').run(owner,JSON.stringify(w),now).lastInsertRowid)
     return {answer:'已订阅 #'+id+' '+w.label+'。首次马上检查，以后每'+w.hours+'小时查一次。\n'+
-      '结果达标时提醒。QQ 回复窗口外请看 Mac 通知或发「我的提醒」。取消请发「取消订阅 #'+id+'」。',watch:id}
+      '只在本机记录，不推送。发「订阅结果」查看，取消请发「取消订阅 #'+id+'」。'}
   }
 
   due(owner:number,now:number){
@@ -176,13 +176,11 @@ export class Personal {
     try{
       if(!this.current(owner,id,revision)) return
       this.db.prepare('UPDATE watches SET progress=?,status=? WHERE id=?').run(JSON.stringify(result.progress),time(now)+' '+result.status,id)
-      let alert:number|undefined
       if(result.notice){
-        alert=Number(this.db.prepare('INSERT INTO alerts(watch,at,body) VALUES(?,?,?)').run(id,now,result.notice.slice(0,520)).lastInsertRowid)
+        this.db.prepare('INSERT INTO alerts(watch,at,body) VALUES(?,?,?)').run(id,now,result.notice.slice(0,520))
         this.db.prepare('DELETE FROM alerts WHERE watch=? AND id NOT IN (SELECT id FROM alerts WHERE watch=? ORDER BY id DESC LIMIT 20)').run(id,id)
       }
       this.db.exec('COMMIT')
-      return alert
     }finally{if(this.db.isTransaction) this.db.exec('ROLLBACK')}
   }
 }

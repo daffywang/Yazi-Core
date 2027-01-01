@@ -2,13 +2,20 @@ import { attachment } from './qq-image.ts'
 import type { Event, DirectEvent } from './core.ts'
 
 // Only feed authenticated platform events here. This function does not verify a webhook.
-export function qqEvent(bot:string,frame:unknown):Event|null{
+export function qqEvent(bot:string,frame:unknown,includeOrdinary=false):Event|null{
   const {t,d}=frame as {t?:string,d?:any} ?? {}
-  if(t!=='GROUP_AT_MESSAGE_CREATE'||d?.author?.bot) return null
+  if((t!=='GROUP_AT_MESSAGE_CREATE'&&(!includeOrdinary||t!=='GROUP_MESSAGE_CREATE'))||d?.author?.bot||d?.author?.is_bot) return null
   const sender=d?.author?.member_openid
   if(![bot,d?.id,d?.group_openid,sender].every(x=>typeof x==='string'&&x.trim())) return null
-  return {bot,group:d.group_openid,sender,id:d.id,mentioned:true,
-    text:typeof d.content==='string'?d.content:'',...attachment(d.attachments)}
+  let text=typeof d.content==='string'?d.content:''
+  const self=Array.isArray(d.mentions)&&d.mentions.some((m:any)=>m?.is_you===true)
+  const token=text.includes('<@!'+bot+'>')||text.includes('<@'+bot+'>')
+  const mentioned=t==='GROUP_AT_MESSAGE_CREATE'||self||token
+  if(mentioned){
+    text=text.replaceAll('<@!'+bot+'>','').replaceAll('<@'+bot+'>','').trim()
+    if(!token&&(self||t==='GROUP_AT_MESSAGE_CREATE')) text=text.replace(/^<@!?[^>]+>\s*/,'').replace(/^@鸭仔\s*/,'')
+  }
+  return {bot,group:d.group_openid,sender,id:d.id,mentioned,text,...attachment(d.attachments)}
 }
 
 import type { Core } from './core.ts'

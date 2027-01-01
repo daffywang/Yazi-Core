@@ -129,3 +129,48 @@ test('local and image prompts ground character recognition and handle uncertaint
   await new GPTRouter().respond('',cloud,now,'fixture')
   assert.ok(prompts[0].includes(visionPrompt))
 })
+
+test('reading and comparing prior results preserves order, original labels and fixed expiry',async()=>{
+  const {cloud,prompts}=fake()
+  const page=(n:number)=>'https://example.org/p'+n
+  const pages=[1,2,3].map(n=>({url:page(n),title:'News '+n,excerpts:['text '.repeat(80)],full_content:'正文样本'+n}))
+  const calls:string[][]=[]
+  cloud.lookup=publicSearch(async(_,init)=>{
+    const {name,arguments:args}=JSON.parse(String(init?.body)).params
+    if(name==='web_search') return packet(pages)
+    calls.push(args.urls)
+    return packet(pages.filter(p=>args.urls.includes(p.url)).reverse())
+  })
+  const a=new GPTRouter(),other=new GPTRouter()
+  await a.respond('帮我搜 Cloudflare 新闻',cloud,now)
+  assert.match((await other.respond('对比前两篇',cloud,now+1))!,/没有对应/)
+  const third=await a.respond('打开第三条',cloud,now+2)
+  assert.match(third!,/\[3\] 正文/)
+  assert.match((await a.respond('对比前两篇',cloud,now+3))!,/\[2\] 正文/)
+  const answer=(await a.respond('第一条和第三条有什么不同？',cloud,now+590000))!
+  assert.match(answer,/\[1\] 正文.*p1\n\[3\] 正文.*p3/)
+  assert.match(prompts.at(-1)!,/正文样本1.*正文样本3/)
+  assert.doesNotMatch(prompts.at(-1)!,/正文样本2/)
+  assert.match((await a.respond('对比前三篇',cloud,now+600000))!,/没有对应/)
+  assert.deepEqual(calls,[[page(3)],[page(1),page(2)],[page(1),page(3)]])
+})
+
+test('comparison rejects private and duplicate URLs, never invents a missing page',async()=>{
+  const {cloud,prompts}=fake()
+  let calls=0
+  cloud.lookup=publicSearch(async(_,init)=>{
+    const {name,arguments:args}=JSON.parse(String(init?.body)).params
+    assert.equal(name,'web_fetch')
+    assert.deepEqual(args.urls,[source.url,'https://example.org/b'])
+    calls++
+    return packet([{...source,full_content:'only one page'}])
+  })
+  const a=new GPTRouter()
+  for(const bad of ['https://localhost/','http://example.org/','https://example.org/a?key=secret',source.url])
+    await a.respond('对比 '+source.url+' '+bad,cloud,now)
+  assert.equal(calls,0)
+  const answer=await a.respond('帮我对比 '+source.url+' https://example.org/b',cloud,now)
+  assert.match(answer!,/无法逐篇对比/)
+  assert.equal(calls,1)
+  assert.equal(prompts.length,0)
+})

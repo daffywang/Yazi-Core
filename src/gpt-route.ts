@@ -12,7 +12,7 @@ export type Cloud={
   ask:(prompt:string,photo?:string,step?:'summary')=>Promise<{answer:string}|{notice:string}>
 }
 type Question={at:number,question:string}
-type Topic=Question & {version:number,reply:string,live:boolean,photo?:boolean,links?:string[],route?:string,opening?:Question,trip?:Draft}
+type Topic=Question & {version:number,reply:string,live:boolean,photo?:boolean,links?:string[],linksAt?:number,route?:string,opening?:Question,trip?:Draft}
 const contextWindow=10*60_000
 
 const prefix=/^(?:(?:问\s*gpt|\/gpt)(?=\s|[：:]|$)|gpt(?=[：:])|【问\s*gpt】)[：:\s]*/i
@@ -30,9 +30,9 @@ const requests=[
   /帮我|请你|请问|请介绍|介绍一下|请[给写做]|给我|讲讲|说说|分析|总结|比较|对比|区别|写[个一篇份]|解释|翻译|推荐|规划|设计|制定|查询|算一下|研究|建议|方案/,
   /^(?:how|why|who|what|where|when|which|can you|could you|please|explain|compare|write|translate|summarize)\b/i
 ]
-const followUp=/^(?:那|然后|所以|继续|详细|具体|展开|多说|换个|再|比如|举个|第[一二三四五\d]个|上面|刚才|这个|那个|它|还有|怎么查|如何查|如何操作|怎么做|为什么[？?。 ]*$|what about|how (?:do i|can i)|tell me more|why\b)|(?:呢|怎么办|怎么操作)[?？。!！]*$/i
+const followUp=/^(?:那|然后|所以|继续|(?:能不能|能|可以|能否)?再?(?:详细|具体|简单一点|仔细)|你觉得呢|你怎么看|能举个例子|能再说|能再解释|展开|多说|换个|再|比如|举个|第[一二三四五\d]个|上面|刚才|这个|那个|它|还有|怎么查|如何查|如何操作|怎么做|为什么[？?。 ]*$|what about|how (?:do i|can i)|tell me more|why\b)|(?:呢|怎么办|怎么操作)[?？。!！]*$/i
 const reference=/(?<!其)它|(?<![其吉])[他她](?:们|的|有|是|会|能)|[这那]家(?:公司|企业)|该(?:公司|企业|产品|品牌|方案)|上述|刚才提到的|\b(?:its|their|that company)\b/i
-const travelDetail=/^20\d\d[-/]|单程|往返|直飞|转机|经济舱|商务舱|头等舱|出发|返程|回程|回来|来回|今天|\d+\s*(名|个|位)?\s*(成人|人)|one[ -]?way|round[ -]?trip|[0-9]{1,2}月[0-9]{1,2}|^\d{1,4}[-/]\d{1,2}|明天|后天|下周/
+const travelDetail=/最便宜|有更便宜|^20\d\d[-/]|单程|往返|直飞|转机|经济舱|商务舱|头等舱|出发|返程|回程|回来|来回|今天|\d+\s*(名|个|位)?\s*(成人|人)|one[ -]?way|round[ -]?trip|[0-9]{1,2}月[0-9]{1,2}|^\d{1,4}[-/]\d{1,2}|明天|后天|下周/
 
 export function airports(text:string){
   text=text.replace(/旧金山(?:国际机场)?|三藩市/g,'SFO').replace(/上海浦东(?:国际机场)?|浦东机场/g,'PVG')
@@ -115,13 +115,16 @@ export class GPTRouter {
     const screened=raw.replace(/\b20\d\d-\d\d-\d\d\b/g,'日期')
     if(sensitive.test(screened)||restricted)
       return '这条消息可能涉及敏感信息或本机操作，未发往云端。'
-    const history=last&&last.version===cloud.version&&now>=last.at&&now-last.at<contextWindow?last.links:undefined
+    const history=last&&last.version===cloud.version&&now>=last.at&&now-(last.linksAt??last.at)<contextWindow?last.links:undefined
     const page=pageRequest(intent,history)
-    if(page?.notice) return page.notice
+    if(page?.notice){
+      if(history) this.recent=last
+      return page.notice
+    }
     if(page&&!cloud.lookup) return '这个窗口未开启网页阅读，未打开链接。'
     const pair=page?undefined:airports(intent)
     const request=requests.some(pattern=>pattern.test(intent))
-    const prior=auto&&!pair?followUpFor(last,cloud.version,now,intent,request):undefined
+    const prior=auto&&!pair&&!page?followUpFor(last,cloud.version,now,intent,request):undefined
     const question=page?.query??(prior?intent:raw)
     const opening=prior?.opening&&now-prior.opening.at<contextWindow?prior.opening:undefined
     const route=page?undefined:pair??prior?.route
@@ -143,9 +146,12 @@ export class GPTRouter {
     if(live&&cloud.lookup){
       if(/https?:|[<>]|\\/i.test(question)) return '请用不含网址的简短关键词搜索。'
       try{
-        const found=await cloud.lookup({kind:'web',query:question,session:this.session,...(page?{url:page.url}:{})})
-        if('text' in found) return found.text
-        sources=found.sources
+        const found=await cloud.lookup({kind:'web',query:question,session:this.session,...(page?.urls?{urls:page.urls}:page?.url?{url:page.url}:{})})
+        if('text' in found){
+          if(page?.slots) this.recent=last
+          return found.text
+        }
+        sources=found.sources.map((s,i)=>page?.slots?{...s,slot:page.slots[i]}:s)
       }catch(error){return error instanceof SearchBusy?'网页服务暂时限流，请稍后再试。':'这次网页搜索没有成功，无法核实最新信息，请稍后再试。'}
     }
     if(!auto&&live&&!sources) return '目前没有实时搜索，无法核实最新信息。可以问我如何查询。'
@@ -181,7 +187,9 @@ export class GPTRouter {
       if(auto) this.recent={
         version:cloud.version,at:now,question:question.slice(0,500),
         opening:start?{at:start.at,question:start.question.slice(0,500-question.length)}:undefined,
-        reply:sensitive.test(answer)?'':answer.slice(0,500),live:live||!!sources,route,links:sources?.map(s=>s.url)
+        reply:sensitive.test(answer)?'':answer.slice(0,500),live:live||!!sources,route,
+        links:page?.slots?history:sources?.map(s=>s.url),
+        linksAt:page?.slots?last?.linksAt??last?.at:sources?now:undefined
       }
       return answer.slice(0,1800)
     }catch{

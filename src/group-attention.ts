@@ -1,0 +1,67 @@
+import type { Event } from './core.ts'
+
+type Reason='name'|'followup'
+const windowMs=120000
+const leading=/^(?:(?:嘿|嗨|喂|你好|请问|那个|哈喽|在吗|hello|hi)[\s，,。！!？?]*)?(?:小?鸭仔|yazi\b)(?:呀|啊|同学)?[\s，,、。:：！!？?~～]*/iu
+const trailing=/(?:[\s，,、。:：！!？?~～]+|(?<=在吗|你好|谢谢|怎么想|怎么看|早安|晚安))(?:小?鸭仔|yazi)(?:呀|啊)?[？?!！。~～\s]*$/iu
+const middle=/(?:问问|问一下|请|麻烦|让|呼叫|叫一下)\s*(?:小?鸭仔|yazi\b)(?=$|[\s，,。:：！!？?]|来|你|给|帮|能|会|说|查|搜|看|分析|解释|回答|觉得)[，,:：\s]*/iu
+const about=/^(?:的|是(?:我|个|一|只|他|她|它)|好可爱|好好笑|挺|真|太|刚才|刚刚|又在|不在|今天好|说过|说了|说得|说的|说要|说他|会不会又|在群里|在这里|和|跟|对我说)/
+const address=/^(?:你|咱|在吗|在不在|帮|给|来|请|查|搜|看|能|会|可|有空|觉得|说|讲|告诉|分析|总结|翻译|记住|打开|早|晚上好|晚安|好[呀啊!！]?\s*$)/
+const asks=/[?？]|吗[呀啊呢。！! ]*$|什么|怎么|为何|为什么|如何|多少|哪[个些里种家天儿]|谁|几点|能否|有没有|是不是|好不好|行不行/
+const request=/^(?:请|麻烦|帮我|给我|你能|你会|你觉得|推荐|总结|分析|解释|查一下|搜索|翻译|介绍一下|讲讲|说说)/
+
+export function addressedByName(text:string){
+  const line=text.trim()
+  const head=leading.exec(line)
+  if(head){
+    const rest=line.slice(head[0].length)
+    if(!rest) return ''
+    if(!about.test(rest)&&(/[\s，,、。:：！!？?~～]$/.test(head[0])||address.test(rest)||asks.test(rest))) return rest
+  }
+  if(trailing.test(line)&&(/你|帮我|请问|告诉我|在吗|你好|谢谢|早安|来一|查查/.test(line)||asks.test(line)))
+    return line.replace(trailing,'').trim()
+  if(middle.test(line)) return line.replace(middle,'').trim()
+  if(/[，,、\s](?:小?鸭仔|yazi)[，,、\s]*(?:你|请|帮|来|能|查|说|解释|觉得)/iu.test(line))
+    return line.replace(/([，,、\s])(?:小?鸭仔|yazi)[，,、\s]*/iu,'$1')
+}
+
+const continuation=/^(?:继续(?:说|讲|查|分析|解释|吧|呢|[！!？?。\s]|$)|再(?:说说|讲|解释|比较|详细|短|具体|查|搜|看|来|换)|详细(?:讲|说|点|一点)|具体(?:点|一点|说|讲)|换个(?:例子|说法)|举个例子|展开(?:讲|说|下|一下)|(?:为啥|为什么|怎么(?:做|办|操作|查)|如何(?:查询|操作))[呢？?。!！]*$|(?:打开|看看|读|查看|总结|对比|比较|分析|展开)?(?:第[一二三123]|前[两二三23]|这[两三23])(?:条|个|篇|份|家|项|点)|(?:读|打开|看看)(?:原文|链接)|what about\b|tell me more\b|why\??$)/iu
+const elaboration=/^(?:你(?:觉得呢|怎么看)|(?:能不能|能|可以|能否)?(?:再)?(?:详细|具体|简单|仔细)(?:一?点|讲|说|解释)|能举个例子|还有别的|能再说|能再解释|能不能再说)/
+const reference=/^(?:那(?!我们|你们|咱们|我俩)|所以|如果|可是|然后|这样|还有|换成|它|这(?:个|家|些|张)|他们的|他的|图中|图里|照片里|刚才你|你刚才)/
+const flightDetail=/^(?:[12]?\d月\d{1,2}[日号]?|20\d\d[-年/]\d{1,2}[-月/]\d{1,2}|[01]?\d\/\d{1,2}|单程|往返|来回|直飞|(?:有|有没有|只看|只查|只要)直飞|最便宜|有更便宜|转机|经济舱|商务舱|头等舱|返程|回程|去程|\d\s*(?:名|个|位)?(?:成人|人)|明天|后天|可以转机)/
+
+// One instance per paired group. Only a delivered reply opens a window for its
+// author. Never buffer other people's messages or download unaddressed photos.
+export class GroupAttention {
+  private recent=new Map<string,{at:number,revision:number,flight:boolean,called:boolean}>()
+
+  select(event:Event,raw:any,now:number,stamp:number,revision:number):Reason|undefined{
+    const text=event.text.trim()
+    if(text.length>2000||!text) return
+    const others=Array.isArray(raw.mentions)&&raw.mentions.length>0
+    if(others||/<@!?[^>]+>|(?:^|\s)@\S+/.test(text)) {
+      this.recent.delete(event.sender)
+      return
+    }
+    const question=addressedByName(text)
+    if(question!==undefined){
+      event.text=question||(event.photo?'':'你好鸭仔')
+      return 'name'
+    }
+    const last=this.recent.get(event.sender)
+    if(!last||last.revision!==revision||now<last.at||now-last.at>=windowMs||
+      stamp<Math.floor(last.at/1000)*1000||event.photo||text.length>120) return
+    if(raw.message_reference||raw.msg_elements?.length||/^(记住|忘记|订阅|清空|绑定|本地[：:])/.test(text)) return
+    const line=text.replace(/^\d{1,2}[.、．]\s*(?!\d)/,'')
+    if(continuation.test(line)||elaboration.test(line)||(reference.test(line)&&(asks.test(line)||/呢[。！! ]*$/.test(line)))||
+      (last.called&&(request.test(line)||asks.test(line)))||(last.flight&&flightDetail.test(line))) return 'followup'
+    this.recent.delete(event.sender)
+  }
+
+  answered(sender:string,at:number,revision:number,question:string,answer:string){
+    this.recent.delete(sender)
+    if(question==='清空上下文') return
+    if(this.recent.size>=100) this.recent.delete(this.recent.keys().next().value!)
+    this.recent.set(sender,{at,revision,called:/^(?:你好鸭仔|你?在吗|在不在|你好)[？?！!。，～ ]*$/.test(question),flight:/机票|航班|票价|机场|→|单程|往返/.test(question+answer)})
+  }
+}

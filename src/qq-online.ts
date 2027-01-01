@@ -25,13 +25,7 @@ function openOllama(){
 }
 
 export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq')){
-  const notify=()=>{
-    // Fixed text only, no personal details or remote content in AppleScript.
-    const child=spawn('/usr/bin/osascript',['-e','display notification "你有新的订阅提醒，请在鸭仔私聊发送「我的提醒」。" with title "鸭仔"'],{stdio:'ignore'})
-    child.on('error',()=>{})
-    child.unref()
-  }
-  const hub=combined({app:bot.appId,notify,access,model,gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
+  const hub=combined({app:bot.appId,access,model,gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
   let generation=0
@@ -53,7 +47,7 @@ export async function serve(bot:QQBot,access:Directory,update:typeof report,mode
     if(result==='sent') tick()
     if(result==='paired'&&msg.replyTarget?.msgId){
       const direct=msg.rawEventType==='C2C_MESSAGE_CREATE'
-      await bot.sendText(msg.replyTarget,direct?'Nie～私聊已绑定，以后直接找我就好！':'Nie～群聊已绑定，以后直接 @ 我就好！')
+      await bot.sendText(msg.replyTarget,direct?'Nie～私聊已绑定，以后直接找我就好！':'Nie～群聊已绑定，@ 我就能聊天！')
     }
   })
   let lastOpen=0
@@ -103,6 +97,14 @@ function invite(access:Directory,kind:Kind){
   console.log('绑定 '+code)
 }
 
+function showGroup(access:Directory,id:number){
+  const rule=access.groupRule(id)
+  if(!rule?.enabled) return console.log('  仅响应群内 @鸭仔。')
+  console.log('  群聊智能接话已开启 · @、喊鸭仔、同一成员 2 分钟内追问')
+  console.log(rule.observed?'  最近收到普通群消息 '+new Date(rule.observed).toLocaleString():
+    '  尚未检测到普通群消息。请群主在手机 QQ 检查鸭仔是否可接收全部群消息。')
+}
+
 function showGPT(access:Directory){
   const policy=access.policy()
   if(!policy) return console.log('QQ 的 GPT 调用已关闭。')
@@ -110,10 +112,10 @@ function showGPT(access:Directory){
   const scope=policy.groupId?'GPT 私聊 #'+policy.id+' + 群聊 #'+policy.groupId:'GPT 仅私聊 #'+policy.id
   const usage=(n:number)=>'过去 24 小时已用 '+n+(policy.unlimited?' 次 · 本地不限次':'/'+policy.cap+' 次')
   console.log(scope+' · '+mode+' · '+usage(policy.used))
-  console.log(policy.vision?'图片识别已开启 · 授权会话的图片会发送给 OpenAI。':'图片识别已关闭。')
+  console.log(policy.vision?'图片识别已开启 · 触发识图的图片会发送给 OpenAI。':'图片识别已关闭。')
   const info=access.personal.stats(policy.id)
   if(policy.search) console.log('公开网页阅读已开启 · 可以直接发送公开 HTTPS 链接。')
-  console.log('本人订阅 '+info.count+' 个 · 未读提醒 '+info.unread+' 条'+(policy.search?'':' · 已暂停'))
+  console.log('仅回复来信 · 本人订阅 '+info.count+' 个 · 未查阅结果 '+info.unread+' 条'+(policy.search?'':' · 已暂停'))
   console.log(policy.search?'联网搜索已开启 · '+usage(policy.searches):'联网搜索已关闭。')
 }
 
@@ -146,6 +148,13 @@ async function main(){
       access.clear()
       store.deleteCredential()
       console.log('已清除本机 QQ 授权、配对和未用邀请码。群约定仍保留。')
+      return
+    }
+    if(command==='--group-smart'||command==='--group-at'){
+      access.setGroupSmart(command==='--group-smart')
+      const group=access.list().find(g=>g.kind==='group')!
+      showGroup(access,group.id)
+      if(command==='--group-smart') console.log('请告知群成员。只有被选中回复的消息才按当前设置调用模型或搜索。')
       return
     }
     if(command==='--gpt-on'){
@@ -212,6 +221,7 @@ async function main(){
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
+      if(g.kind==='group') showGroup(access,g.id)
       const last=access.delivery(g.id)
       if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
     }
@@ -232,6 +242,7 @@ const errors:Record<string,string>={
   'gpt group':'请用 --status 核对已绑定的群聊编号。',
   'no gpt policy':'请先核对「我的授权编号」，再用 '+script+'--gpt-on 私聊编号 24小时次数 授权本人的私聊。',
   'missing claw':'未找到 ~/.openclaw/bin/openclaw，请检查安装位置。',
+  'no paired group':'请先用真正的 @鸭仔 完成群绑定。',
   'group already paired':'已有一个群，请先查看 --status 并撤销旧群授权。',
   selection:'扫码未完成，请检查网络并只选择自己的一个机器人。',
   'wrong bot':'机器人与原授权不同，已取消。',unlinked:'本机尚未保存 QQ 凭据。请运行 '+script+'--online。',

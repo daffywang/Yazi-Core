@@ -31,6 +31,11 @@ export class Directory {
         peer TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(app,kind,peer)
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_room ON grants(app) WHERE kind='group';
+      CREATE TABLE IF NOT EXISTS group_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        grant_id INTEGER NOT NULL UNIQUE REFERENCES grants(id) ON DELETE CASCADE,
+        enabled INTEGER NOT NULL, since INTEGER NOT NULL, observed INTEGER
+      );
       CREATE TABLE IF NOT EXISTS delivery (
         grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
         seq INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL
@@ -87,6 +92,23 @@ export class Directory {
   delivery(id:number){
     return this.db.prepare(`SELECT d.at,d.state FROM delivery d JOIN grants g ON d.grant_id=g.id
       WHERE g.app=? AND g.id=?`).get(this.app,id) as {at:number,state:Delivery}|undefined
+  }
+  setGroupSmart(enabled:boolean,now=Date.now()){
+    const group=this.list().find(g=>g.kind==='group')
+    if(!group) throw Error('no paired group')
+    if(this.groupRule(group.id)?.enabled===Number(enabled)) return
+    this.db.prepare('INSERT OR REPLACE INTO group_rules(grant_id,enabled,since) VALUES (?,?,?)')
+      .run(group.id,Number(enabled),now)
+  }
+  groupRule(id:number){
+    return this.db.prepare(`SELECT r.id,r.enabled,r.since,r.observed FROM group_rules r
+      JOIN grants g ON g.id=r.grant_id WHERE g.id=? AND g.kind='group' AND g.app=?`)
+      .get(id,this.app) as {id:number,enabled:number,since:number,observed:number|null}|undefined
+  }
+  observedGroup(id:number,now:number){
+    this.db.prepare(`UPDATE group_rules SET observed=? WHERE grant_id=? AND enabled=1
+      AND (observed IS NULL OR observed<?) AND EXISTS(SELECT 1 FROM grants WHERE app=? AND id=?)`)
+      .run(now,id,now-10000,this.app,id)
   }
   revoke(id:number){
     return !!this.db.prepare('DELETE FROM grants WHERE app=? AND id=?').run(this.app,id).changes
