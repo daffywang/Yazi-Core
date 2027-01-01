@@ -1,3 +1,4 @@
+import { vocabulary } from './themes.ts'
 import { createCipheriv,createDecipheriv,createHash,createPrivateKey,createPublicKey,hkdfSync,randomBytes,sign } from 'node:crypto'
 import { gzip,gunzip } from 'node:zlib'
 import { promisify } from 'node:util'
@@ -44,7 +45,7 @@ export function client(secret:string,transport:typeof fetch=fetch){
     const stamp=String(Date.now())
     const signature=sign(null,Buffer.from(['yazi-v2',path,stamp,sha(body)].join('\n')),key).toString('base64url')
     const response=await transport(endpoint+path,{method:'POST',redirect:'error',body:body||undefined,signal:AbortSignal.timeout(45000),
-      headers:{'content-type':'application/json','x-yazi-key':pub,'x-yazi-signature':signature,'x-yazi-time':stamp}})
+      headers:{'content-type':'application/json','x-yazi-vocabulary':vocabulary,'x-yazi-key':pub,'x-yazi-signature':signature,'x-yazi-time':stamp}})
     if(!response.ok) throw Error(({401:'clock',403:'pending',409:'conflict',413:'snapshot size'} as Record<number,string>)[response.status]??'remote')
     const parts:Buffer[]=[]
     let size=0

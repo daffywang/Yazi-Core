@@ -159,10 +159,19 @@ function chooseCast(reason:string){
   }catch{throw Error('cast picker')}
 }
 
+const standbyURL='https://yazi-qq-standby.yazi-studio-6d7e87.workers.dev'
 async function main(){
   if(process.platform!=='darwin') throw Error('platform')
   process.umask(0o077)
   prepare()
+  if(command==='--standby-status'){
+    const res=await fetch(standbyURL+'/health',{redirect:'error',signal:AbortSignal.timeout(10000)})
+    if(!res.ok) throw Error('standby-status')
+    const state=await res.json()
+    if(state.service!=='yazi-qq-standby') throw Error('standby-status')
+    console.log(state.configured?'云端文字服务已配置。请在 QQ 验证回调和回复。':'云端文字服务可用，尚未配置 QQ 回调凭据。')
+    return
+  }
   if(command==='--cast-install'){
     sheets.install(process.argv[3],process.stdin.isTTY?chooseCast:undefined)
     console.log(sheets.status())
@@ -194,6 +203,17 @@ async function main(){
     })
   const access=new Directory(db,creds.appId)
   try{
+    if(command==='--standby-config'){
+      if(running) throw Error('running')
+      if(!process.stdin.isTTY) throw Error('standby-config')
+      const policy=access.standbyPolicy(creds.appId)
+      execFileSync('/usr/bin/pbcopy',[],{input:JSON.stringify(policy),stdio:['pipe','ignore','ignore']})
+      console.log('仅供 Cloudflare 的 YAZI_ROOMS 密文变量使用。配置已复制，含授权私聊及 '+(policy.group?.members.length??0)+' 位已核对群友。')
+      console.log('在备用 Worker 单独配置 QQ_APP_SECRET。不要把密钥、配置或回调地址发到聊天。')
+      console.log('QQ 回调地址 '+standbyURL+'/qq/'+policy.route)
+      console.log('启用后，文字问答可使用 Workers AI。切回 Mac 前先停用回调并移除备用服务密钥。')
+      return
+    }
     const memoryKeys=new Entry(label,'memory-v2-'+creds.appId)
     if(worker){
       const stop=scheduleCloud(access.cloud,memoryKeys)
@@ -347,6 +367,8 @@ async function main(){
 }
 
 const errors:Record<string,string>={
+  'standby-config':'请先停止 QQ 后台，在本机交互式终端中操作。',
+  'standby-status':'云端备用服务暂时无法核验。',
   'cast missing':'没有找到角色包。请先下载 Yazi-Cast-v1.7.zip，或在 --cast-install 后指定文件的完整路径。',
   'cast permission':'终端无法读取角色包。请检查下载目录的访问权限，或选择你能读取的副本。',
   'cast source':'未通过三视图校验。请使用下载完整的原版 ZIP，或双击解压后选择其中的 yazi.png。',

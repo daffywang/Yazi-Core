@@ -1,4 +1,5 @@
-import { initTopics, tagNote, relationship, association, rememberSuggestion } from './associations.ts'
+import { initStory, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext } from './story.ts'
+import { initTopics, tagNote, relationship, tradition, association, rememberSuggestion } from './associations.ts'
 import { sensitive } from './gpt-route.ts'
 import { initLinks, linkedMemory, linkMessage, suitablePreference, type Link } from './linked-memory.ts'
 import { initArchive, indexNote, readNotes, archiveCommand, pageOffset, type Note, type Query } from './memory-archive.ts'
@@ -36,11 +37,12 @@ export function initFriends(db:DatabaseSync){
   initLinks(db)
   initArchive(db)
   initTopics(db)
+  initStory(db)
 }
 
 type Contact={role:string,alias:string,member:string|null}
 type Profile={name:string|null,paused:number,revision:number}
-export type Action={kind:'intro'|'manage'|'recall'|'unresolved'|'persona'|'association',run:()=>string,sent?:()=>void,valid?:()=>boolean}
+export type Action={kind:'intro'|'manage'|'recall'|'unresolved'|'persona'|'association'|'story',run:()=>string,sent?:()=>void,valid?:()=>boolean}
 const roles=['师傅猫','蛤蟆子']
 const privateSuffix=/[，, ]+(?:保密|这件事保密|别告诉别人|不要告诉别人|别说出去)$/
 const code=()=>randomBytes(4).toString('hex')
@@ -100,6 +102,7 @@ export class Friend{
     this.scope=[id,member]
     this.group=group
   }
+  endStory(){forgetStory(this.db,this.scope)}
   private profile(){return this.db.prepare('SELECT name,paused,revision FROM friends WHERE grant_id=? AND member=?').get(...this.scope) as Profile|undefined}
   private links(){return linkedMemory(this.db,this.scope,this.group)}
   private contacts(){
@@ -314,6 +317,28 @@ export class Friend{
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
+    if(/^(?:咱们|我们|咱俩|我们俩|我和你|你和我)(?:之间)?(?:有(?:没有|什么)默契|的默契是什么|有(?:什么|没有)小习惯|最常一起做什么|经常一起干什么|有什么共同爱好|有什么共同习惯)$/.test(q)){
+      if(this.profile()?.paused) return local('你已经暂停自动记忆，我先不翻以前的事。')
+      const recurring=()=>tradition(this.db,this.scope,this.group?undefined:this.links().current())
+      const habit=recurring()
+      if(!habit) return local('还没记下几次相似的经历，我先不乱猜咱俩的习惯。')
+      const [recent,early]=habit.stories
+      const lead=this.verifiedRole()==='蛤蟆子'?'老搭档，':this.verifiedRole()==='师傅猫'?'师傅猫，':''
+      const answer=lead+'现在一说到'+habit.label+'，我就想到你。先是'+storyQuote(early)+'，后来'+storyQuote(recent)+'。下回还一起吗？Nie～'
+      return {kind:'recall',run:()=>answer,valid:()=>{
+        const again=recurring()
+        return !this.profile()?.paused&&again?.stories[0].id===recent.id&&again?.stories[1].id===early.id
+      }}
+    }
+    if(!this.profile()?.paused){
+      const turn=storyTurn(this.db,this.scope,linkedDM,q,now)
+      if(turn){
+        const continuation=storyNext.test(q)
+        return {kind:continuation?'story':'recall',run:()=>turn.answer,
+          valid:()=>!this.profile()?.paused&&storyTurn(this.db,this.scope,!this.group?this.links().current():undefined,q,now)?.answer===turn.answer,
+          sent:()=>{if(turn.part) shown(this.db,this.scope,now,turn.part)}}
+      }
+    }
     if(link&&this.group&&!this.profile()?.paused){
       const idea=suitablePreference(this.db,link,line)
       if(idea) return local(idea,'persona')
@@ -337,16 +362,19 @@ export class Friend{
       }
       const date=new Date(r.first).toLocaleDateString('zh-CN')
       const start=greet+(r.familiar?'咱们越来越熟啦！':'')+'我从'+date+'开始记下你说的经历，一共有'+r.count+'条。'
-      return local(start+(r.frequent?'你提过好几回'+r.frequent+'。':'')+'Nie～')
+      const {start:early,end:recent}=historyEnds(this.db,this.scope,linkedDM)
+      const changes=q.includes('变化')&&early&&recent&&early.id!==recent.id&&early.body!==recent.body?
+        '最早，'+storyQuote(early)+'。后来，'+storyQuote(recent)+'。':''
+      return local(start+(r.frequent?'你提过好几回'+r.frequent+'。':'')+changes+'Nie～')
     }
     const food=duckReply(line)
     if(food) return local(food,'persona')
     // A conversational callback, never a replacement for a tool request.
     // In a group association() sees only the speaker's public episodes.
     if(!this.profile()?.paused&&!sensitive.test(line)&&line.length<=70&&
-      /^(?:哎|哎呀|唉|哈哈|突然|好|真|有点|我|咱|最近|今天|这几天|现在|又|想|好想|要不)/.test(q)&&
-      /想吃|想喝|想去|想玩|想跑|想拍|想看|想念|馋|怀念|好久没|又想|再去|再来一次|好想|突然想起/.test(q)&&
-      !/搜索|查|预订|价格|推荐|机票|航班|天气|最新|新闻|生成|画一|帮我|私下|秘密|保密|不要|别说|别提|不想|不喜欢|打算查|我是谁|https?:|[<>@]/.test(q)){
+      /^(?:哎|哎呀|唉|哈哈|突然|好|真|有点|我|咱|最近|今天|这几天|现在|又|想|好想|要不|好久|有空|好怀念|还想|看见|看到|一看到|每次|要是能)/.test(q)&&
+      /想吃|想喝|想去|想玩|想跑|想拍|想看|想念|馋|怀念|好久没|又想|再去|再来一次|好想|突然想起|让我想起|就想起|想再|想重温|想回|想坐|想逛|想打|想来点|想开|想尝|想做/.test(q)&&
+      !/搜索|查|预订|价格|推荐|机票|航班|天气|最新|难过|生气|伤心|分手|不开心|受伤|好累|压力|委屈|生病|新闻|生成|画一|帮我|私下|秘密|保密|不要|别说|别提|不想|不喜欢|打算查|我是谁|https?:|[<>@]/.test(q)){
       const past=association(this.db,this.scope,line,linkedDM,true,now)
       if(past){
         const r=relationship(this.db,this.scope,linkedDM)
@@ -355,7 +383,10 @@ export class Friend{
         const ending=r.familiar?'这次有什么新花样？':/吃|喝|馋/.test(q)?'这次还想来点一样的吗？':'那次你最喜欢哪一段呀？'
         return {kind:'association',run:()=>prefix+'我想起'+quote+'。'+ending,
           valid:()=>association(this.db,this.scope,line,!this.group?this.links().current():undefined,true,now)?.id===past.id&&!this.profile()?.paused,
-          sent:()=>rememberSuggestion(this.db,this.scope,past.id,now)}
+          sent:()=>{
+            rememberSuggestion(this.db,this.scope,past.id,now)
+            shown(this.db,this.scope,now,latestPointer(past))
+          }}
       }
     }
     if(/^(?:(?:那|你|你还|还)?记得|你记不记得|我(?:和|跟|与)(?:师傅猫|蛤蟆子)(?:第一次|以前|上次|那次|之前)|我们(?:上次|之前|一起|最早|第一次|以前|那次|那年|在)|咱(?:俩|们)(?:上次|之前|一起)|我(?:和你|跟你|第一次|最早|上次|之前|刚才|最喜欢|喜欢|偏好|不喜欢|不爱吃|爱吃|带了|拿了|送了))/.test(line)&&

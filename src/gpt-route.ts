@@ -1,3 +1,4 @@
+import { sensitive } from './sensitive.ts'
 import { gptModel } from './openclaw-gpt.ts'
 import { visionPrompt } from './character.ts'
 import { pageRequest } from './web.ts'
@@ -19,7 +20,7 @@ const prefix=/^(?:(?:问\s*gpt|\/gpt)(?=\s|[：:]|$)|gpt(?=[：:])|【问\s*gpt�
 // A copied list marker is not part of an intent. Keep decimals, dates and signed numbers intact.
 const listMarker=/^(?:(?:[\d０-９]{1,3}|[一二三四五六七八九十]{1,3})(?:[.．](?![\d０-９])|[、)）])|[(（][\d０-９一二三四五六七八九十]{1,3}[)）]|[①-⑳•▪]|[-*+]\s+)\s*/u
 const localOnly=/^本地\s*[：:]/
-export const sensitive=/YZ2-[a-zA-Z0-9_-]{40,}|L-[0-9a-f]{16}|密码|密钥|验证码|身份证|手机号|私聊|私人|令牌|护照|银行卡|家庭住址|api[ _-]?key|bearer\s|sk-|token|secret|password|\/auth\/callback|\d{8}|(?:\d[ -]?){10}|\S+@\S+|-----BEGIN|[\u0000-\u0008\u000e-\u001f]/i
+export { sensitive }
 const device=/执行命令|读取?文件|转发到|shell|终端/i
 const memory=/^(?:记住|忘记|群约定|清空上下文|测试连接|绑定)|我的记录|我的授权编号|还记得|你记得|我是谁|我叫什么|我(?:刚才|之前|上次)说|聊天记录|本地记忆|自动记忆|群聊回忆|查(?:询|看|找)?回忆/
 const smallTalk=/^(?:鸭仔[，, ]*)?(?:你?好[呀啊哇哦嘛吗]?|在[吗么不]?|你在[吗么]?|在不在|在干嘛|你在干嘛|早[安啊呀]?|早上好|晚上好|晚安|谢谢你?|多谢|再见|拜拜|哈哈+|嗯+|好的|收到|你好鸭仔|hi|hello|hey|thanks)[呀啊哦啦呢~～！!？?。，, ]*(?:鸭仔[！!？?。，, ]*)?$/i

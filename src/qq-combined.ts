@@ -259,7 +259,10 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(observe&&group&&friend?.revision()!==revision) throw Error('friend context changed')
         if(plan?.valid&&!plan.valid()) throw Error('memory changed')
         await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
-        if(!closed&&plan?.sent) try{plan.sent()}catch{}
+        if(!closed) try{
+          if(plan?.sent) plan.sent()
+          else friend?.endStory()
+        }catch{}
         if(observe&&!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id){
           // A note write failure cannot turn a successful QQ delivery into a retry.
           try{friend!.observe(event.text,event.id,now,revision!)}catch{console.warn('本机自动记忆未能保存。')}

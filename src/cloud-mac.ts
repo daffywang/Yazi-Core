@@ -1,3 +1,4 @@
+import { themes } from './themes.ts'
 import { execFileSync } from 'node:child_process'
 import { client,newSecret } from './cloud-wire.ts'
 import { MemoryCloud,problems,problem } from './cloud-memory.ts'
@@ -19,7 +20,7 @@ export function cloudStatus(cloud:MemoryCloud){
   const s=cloud.state()
   const status=s?.enabled?'开启':'关闭'
   const saved=s?.at?' · 已同步版本 '+s.rev+' · '+new Date(s.at).toLocaleString():' · 尚无已验证的本机同步'
-  console.log('语义回忆 · '+(cloud.graphReady()?'Vectorize 主题图已缓存':'本机主题词库')+' · 人物关系随已保存的经历更新')
+  console.log('语义回忆 · '+themes.length+' 组主题 · '+(cloud.graphReady()?'Vectorize 主题图已同步':'内置 Vectorize 主题图')+' · 人物关系随已保存的经历更新')
   console.log('Cloudflare 加密备份 · '+status+saved+(s?.error?' · '+(problems[s.error]??'待检查'):''))
   if(s?.enabled&&s.error==='pending') console.log('设备公钥 '+s.pub)
 }

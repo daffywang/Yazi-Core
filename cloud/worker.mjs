@@ -37,6 +37,11 @@ async function handle(req,env){
   if(!head) return error(403)
   if(path==='/head') return answer(head)
   if(path==='/graph'){
+    const edition=req.headers.get('x-yazi-vocabulary')??'v20a'
+    if(edition==='v20a'){
+      const old=await db.prepare('SELECT data FROM service WHERE name=?').bind(edition).first()
+      if(old) return answer(JSON.parse(old.data))
+    }
     // Also bootstrap on an authenticated request, without waiting for cron.
     if(!await db.prepare('SELECT 1 FROM service WHERE name=?').bind(vocabulary).first()) await maintain(env)
     const row=await db.prepare('SELECT data FROM service WHERE name=?').bind(vocabulary).first()
@@ -108,13 +113,18 @@ export async function maintain(env){
       await save(env,'seed-'+vocabulary,{n:records.length})
       return
     }
-    const graph={}
-    for(const [id] of themes){
+    const key='progress-'+vocabulary
+    const progress=await env.DB.prepare('SELECT data FROM service WHERE name=?').bind(key).first()
+    const graph=progress?JSON.parse(progress.data):{}
+    for(const [id] of themes.filter(([id])=>!graph[id]).slice(0,24)){
       const near=await env.TOPICS.queryById(id,{namespace:vocabulary,topK:5,returnValues:false,returnMetadata:'none'})
       if(!near.matches.some(x=>x.id===id)) break
       graph[id]=near.matches.filter(m=>m.id!==id&&m.score>0.42).slice(0,3).map(m=>[m.id,Math.round(1000*m.score)])
     }
-    if(Object.keys(graph).length===themes.length) await save(env,vocabulary,graph)
+    if(Object.keys(graph).length===themes.length){
+      await save(env,vocabulary,graph)
+      await env.DB.prepare('DELETE FROM service WHERE name=?').bind(key).run()
+    }else if(Object.keys(graph).length) await save(env,key,graph)
   }
   // Remove orphaned uploads left by interrupted or racing commits. Keep
   // current objects, and keep unrecognized keys for operator investigation.

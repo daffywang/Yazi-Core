@@ -1,3 +1,4 @@
+import { neighbors } from './topic-neighbors.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { themes, vocabulary } from './themes.ts'
 import type { Link } from './linked-memory.ts'
@@ -7,9 +8,12 @@ type Row={id:number,body:string,at:number,fromRoom:boolean,score:number}
 type Graph=Record<string,[string,number][]>
 const byId=new Map(themes.map(([id,label])=>[id,label.split(' ')]))
 const families=[
-  ['sweets','cake','frozen','boba'],['osaka','japan'],['racing','kart'],
+  ['sweets','cake','frozen','boba','dessert','chocolate','baking'],['osaka','japan'],['racing','kart','circuit'],
   ['sport','running','ride','hike'],['xmas','festival','gifts'],['birthday','gifts'],
-  ['travel','flying','stay'],['camera','sunset'],['camp','hike']
+  ['travel','flying','stay'],['camera','sunset','memory'],['camp','hike','picnic'],
+  ['festival','lantern','newyear','fireworks'],['newyear','dumpling'],['road','travel','train'],
+  ['gifts','anniversary','birthday'],['sea','beach'],['ball','sport','gym','yoga'],
+  ['music','musicplay'],['baking','bread'],['snow','ski'],['boba','tea'],['stay','flying']
 ]
 const groupOf=(a:string,b:string)=>families.some(f=>f.includes(a)&&f.includes(b))
 export function topics(text:string){
@@ -77,20 +81,37 @@ export function relationship(db:DatabaseSync,scope:Scope,link?:Link){
 }
 export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,automatic=false,now=0){
   const ids=topics(line)
-  if(!ids.length) return
+  // A name from the speaker's own vocabulary may never occur in the
+  // public catalog. Prefer exact evidence for such a name over loose topics.
+  const named=/(?:想念|想|怀念|重温|再去)(?:再)?(?:去|回到|回|玩|吃|坐|喝|逛|打|看|开)?(?:一趟|一次|那个|那家|点|些)?([\p{Script=Han}a-zA-Z0-9]{3,18}?)(?:了|呀|啊|啦|呢|吧|一趟|一次|玩|看看|走走|[。！？!？?~～ ]){0,5}$/u.exec(line.slice(0,100))?.[1]?.toLowerCase()
+  const phrase=named&&!/感觉|以前|时候|那次|我们|大家|东西|真的|一起|什么|好吃|好玩|他|她|你|一下|这里|那里|师傅猫|蛤蟆子/.test(named)?named:undefined
+  if(!ids.length&&!phrase) return
   const last=automatic?db.prepare('SELECT at,note FROM recall_cooldown WHERE grant_id=? AND member=?').get(...scope):undefined
   if(last&&now-Number(last.at)<600000) return
-  const graph=JSON.parse(String(db.prepare('SELECT graph FROM topic_graph WHERE version=?').get(vocabulary)?.graph??'{}')) as Graph
+  const stored=db.prepare('SELECT graph FROM topic_graph WHERE version=?').get(vocabulary)
+  const graph:Graph=stored?JSON.parse(String(stored.graph)):neighbors
   const weights=new Map<string,number>()
   for(const id of ids){
     weights.set(id,1000)
     for(const [topic] of byId) if(groupOf(id,topic)) weights.set(topic,Math.max(weights.get(topic)??0,750))
-    for(const [topic,score] of graph[id]??[]) if(score>=640||groupOf(id,topic))
+    for(const [topic,score] of graph[id]??[]) if(score>=690||groupOf(id,topic))
       weights.set(topic,Math.max(weights.get(topic)??0,score))
   }
   const rows:Row[]=[]
   for(const [grant,member] of [scope,...(link?[[link.room,link.member] as Scope]:[])]){
-    const r=db.prepare(`SELECT n.id,n.at,n.body,sum(w.value) AS score FROM json_each(?) w
+    if(phrase){
+      const direct=db.prepare(`SELECT n.id,n.at,n.body FROM recall_terms t JOIN friend_notes n ON n.id=t.note_id
+        JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member
+        WHERE t.term=? AND t.grant_id=? AND n.grant_id=? AND n.member=? AND f.paused=0 AND n.kind='经历'
+        AND instr(lower(n.body),?)>0 AND n.body<>? AND n.id<>? ORDER BY n.id DESC LIMIT 1`)
+        .get(Array.from(phrase).slice(0,2).join(''),grant,grant,member,phrase,line,Number(last?.note??-1))
+      if(direct){
+        rows.push({id:Number(direct.id),at:Number(direct.at),body:String(direct.body),score:100000,fromRoom:grant!==scope[0]})
+        continue
+      }
+    }
+    if(!ids.length) continue
+    const r=db.prepare(`SELECT n.id,n.at,n.body,max(w.value)*5+sum(w.value) AS score FROM json_each(?) w
       JOIN note_topics t ON t.topic=w.key JOIN friend_notes n ON n.id=t.note
       JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member
       WHERE n.grant_id=? AND n.member=? AND f.paused=0 AND n.kind='经历'
@@ -105,4 +126,32 @@ export function rememberSuggestion(db:DatabaseSync,scope:Scope,note:number,at:nu
   db.prepare(`INSERT OR REPLACE INTO recall_cooldown SELECT ?,?,?,? WHERE EXISTS
     (SELECT 1 FROM friend_notes WHERE id=?) AND EXISTS
     (SELECT 1 FROM friends WHERE grant_id=? AND member=?)`).run(...scope,at,note,note,...scope)
+}
+
+// A "tradition" needs independent, explicitly shared stories on different
+// days. A trip that someone only described in the first person won't count.
+export function tradition(db:DatabaseSync,scope:Scope,link?:Link){
+  const evidence=new Map<string,{id:number,body:string,at:number,fromRoom:boolean}[]>()
+  for(const [grant,member] of [scope,...(link?[[link.room,link.member] as Scope]:[])]){
+    const rows=db.prepare(`WITH ranked AS (
+        SELECT t.topic,n.id,n.at,n.body,row_number() OVER(PARTITION BY t.topic ORDER BY n.id DESC) AS place
+        FROM friend_notes n JOIN friends f USING(grant_id,member) JOIN note_topics t ON t.note=n.id
+        WHERE n.grant_id=? AND n.member=? AND f.paused=0 AND n.kind='经历'
+          AND (instr(n.body,'我们') OR instr(n.body,'咱') OR instr(n.body,'我和鸭仔')
+            OR instr(n.body,'我跟鸭仔') OR instr(n.body,'我和你') OR instr(n.body,'我跟你'))
+      ) SELECT * FROM ranked WHERE place<=12 ORDER BY id DESC`).all(grant,member)
+    for(const r of rows){
+      const k=String(r.topic),list=evidence.get(k)??[]
+      list.push({id:Number(r.id),body:String(r.body),at:Number(r.at),fromRoom:grant!==scope[0]})
+      evidence.set(k,list)
+    }
+  }
+  const recurring=[...evidence].map(([topic,stories])=>{
+    const kept:typeof stories=[]
+    for(const s of stories.sort((a,b)=>b.id-a.id)){
+      if(!kept.some(o=>o.body===s.body||Math.abs(o.at-s.at)<86400000)) kept.push(s)
+    }
+    return {label:byId.get(topic)?.[0],stories:kept}
+  }).filter(item=>item.label&&item.stories.length>=2)
+  return recurring.sort((a,b)=>b.stories.length-a.stories.length||b.stories[0].id-a.stories[0].id)[0]
 }

@@ -141,6 +141,9 @@ export class GroupSocial {
     if(busy&&!invited&&!connection) return 'quiet'
     if(agreementTopic(text)&&(/我们|咱们|谁记得|有人记得|大家|群里|约好|这周|下次/.test(text)||invited))
       return {answer:async(_,__,agreement)=>agreement()}
+    if(plan?.kind==='story'&&name){
+      return {control:true,answer:async valid=>valid()&&plan.valid?.()?plan.run():undefined}
+    }
     if(plan?.kind==='association'&&name&&now-this.joined>=60000){
       return {answer:async valid=>{
         await this.pause()

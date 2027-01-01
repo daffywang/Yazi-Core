@@ -228,6 +228,23 @@ export class Directory {
       FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,hash(this.app,'search'),now-86400000,this.app) as
       {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number,unlimited:number,vision:number,drawing:number}|undefined
   }
+  // Explicitly exported once on the stopped Mac. No raw peer IDs, notes,
+  // linking codes, access tokens, or data from an unapproved channel.
+  standbyPolicy(appId:string){
+    const grant=this.policy()
+    if(!grant||hash('bot',appId)!==this.app) throw Error('no gpt policy')
+    const room=(id:number)=>this.db.prepare(`SELECT g.peer,coalesce(o.origin,g.id) AS origin FROM grants g
+      LEFT JOIN memory_origin o ON o.grant_id=g.id WHERE g.id=? AND g.app=?`).get(id,this.app)
+    const dm=room(grant.id)?.peer
+    if(typeof dm!=='string') throw Error('no gpt policy')
+    const role=this.db.prepare(`SELECT c.role FROM linked_dm l JOIN group_cast c
+      ON l.room=c.grant_id AND l.member=c.member AND c.role=l.role
+      WHERE l.dm=? AND l.ticket IS NULL`).get(grant.id)?.role
+    const g=grant.groupId
+    const members=g?this.roster().list().filter(c=>c.member).map(({member,role})=>({member,role})):[]
+    const group=g&&members.length?{...room(g),byName:!!this.groupRule(g)?.enabled,members}:undefined
+    return {appId,route:randomBytes(16).toString('hex'),dm,role,group}
+  }
   alreadyDrawn(message:string){
     return !!this.db.prepare('SELECT 1 FROM gpt_calls WHERE digest=? AND app=?').get(hash(this.app,'gpt',message),this.app)
   }
