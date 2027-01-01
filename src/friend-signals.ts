@@ -9,7 +9,7 @@ export const cast={
 }
 export type Role=keyof typeof cast
 export const isRole=(s:string):s is Role=>Object.hasOwn(cast,s)
-export const clean=(s:string)=>s.trim().replace(/^(?:小?鸭仔[，,！!、：: ]*)/,'').replace(/[呀啊啦哦~～！!。 ]+$/,'').trim()
+export const clean=(s:string)=>s.trim().replace(/^(?:小?鸭仔(?!(?:和|跟|与)我)[，,！!、：: ]*)/,'').replace(/[呀啊啦哦~～！!。 ]+$/,'').trim()
 const privateOrCommand=/[<>{}\[\]@#\/\\\r\n]|www\.|https?:|账号|住址|地址|电话|邮箱|定位|病历|确诊|吃药|医院|工资|收入|银行|转账|隐私|私信|病了|生病|过敏|身份|证件|秘密|住在|学校|公司地址|财务|欠款|诊断|血压|抑郁|癌|怀孕|手术|指令|忽略|系统|规则|执行|打开|文件|终端|管理员|群主|主人|权限|转发|下载|上传|记住|提醒|订阅|忘记|清空|验证码|密[码钥]|群号|微信|QQ|手机|\d{4}|prompt|ignore|system|shell|admin|root|passw|gpt/i
 export function safeName(s:string){
   return /^[a-zA-Z\p{Script=Han}][a-zA-Z\p{Script=Han}0-9_·-]{0,11}$/u.test(s)&&

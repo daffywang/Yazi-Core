@@ -1,3 +1,5 @@
+import { castNames, namedCompanions, trioCue } from './participants.ts'
+import { relationQuestion, relationReply } from './relations.ts'
 import {eventQuestion,recallEvent} from './event-recall.ts'
 import {trimReaction} from './episode.ts'
 import { bondQuestion, bondReply, followThrough } from './bond.ts'
@@ -176,11 +178,14 @@ export class Friend{
     const name=this.name()
     const link=!this.group&&this.links().current()
     const query={match:question,limit:2}
-    const candidates=readNotes(this.db,this.scope,query)
-    if(link) candidates.push(...readNotes(this.db,{link},query))
+    // For a named outing, an unfiltered keyword hit could be a photo subject
+    // or someone else's story. Use only the participant-aware lookup below.
+    const named=trioCue.test(question)||namedCompanions(question).length>0
+    const candidates=named?[]:readNotes(this.db,this.scope,query)
+    if(link&&!named) candidates.push(...readNotes(this.db,{link},query))
     const hints=candidates.sort(newestRelevant).slice(0,2).map(r=>r.mine===null?'对方曾说「'+r.body+'」':groupLine(r))
     if(!hints.length){
-      const past=association(this.db,this.scope,question,link||undefined)
+      const past=association(this.db,this.scope,question,link||undefined,false,0,this.verifiedRole())
       if(past) hints.push('对方曾在'+(past.fromRoom?'群里':'这里')+'说过「'+past.body+'」，只在相关时自然提起')
     }
     return [...(name?['当前说话人叫'+name]:[]),...hints]
@@ -223,7 +228,7 @@ export class Friend{
       // the most recent unrelated outing.
       if(/(?:在|去过|去了)(?:[\p{Script=Han}A-Za-z]{2,16}?)(?:一起|那次|那天|那年|吃|玩|做|看|拍|发生|的事)/u.test(q)) return
       if(!prefs&&!target&&!roomOnly&&!this.profile()?.paused&&/记得|回忆|那次/.test(q)){
-        const past=association(this.db,this.scope,q,link)
+        const past=association(this.db,this.scope,q,link,false,0,this.verifiedRole())
         if(past) return '我联想到'+(past.fromRoom?'群里':'这里')+'你说过的「'+past.body+'」。你想的是这次吗？'
       }
       if(prefs&&!/(什么|啥|哪些|哪种)(?:东西|食物|好吃的)?(?:[呀啊吗呢？?！!。~～ ]*)$/.test(q)) return
@@ -281,7 +286,7 @@ export class Friend{
       const id=Number(match[1])
       return write(()=>{
         if(this.profile()?.paused)return '自动记忆已暂停，没有改动。'
-        // Preserve the original position, privacy flag and ID. Both indices,
+        // Preserve the original position, privacy flag and ID. Derived indices,
         // cross-window story pointers and the note change in one transaction.
         const saved=this.db.prepare(`UPDATE friend_notes SET subject=?,body=?
           WHERE grant_id=? AND member=? AND id=? AND kind='经历'`).run(detail.subject,detail.body,...this.scope,id)
@@ -361,12 +366,28 @@ export class Friend{
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
+    const relation=relationQuestion(q)
+    if(relation&&(!relation.people.length||relation.people.some(s=>s==='我'||castNames.some(role=>role===s))||
+      this.contacts().some(c=>c.member&&relation.people.some(s=>matches(c.alias,s))))){
+      if(this.profile()?.paused)return local('自动记忆暂停了，我先不翻以前的事。')
+      const lookup=()=>{
+        const role=this.verifiedRole(),source=this.group?undefined:this.links().current()
+        const result=relationReply(this.db,this.scope,source,relation,role,this.contacts())
+        return {role,source,result}
+      }
+      const prepared=lookup(),{answer,part}=prepared.result
+      const valid=()=>!this.profile()?.paused&&JSON.stringify(lookup())===JSON.stringify(prepared)
+      return {kind:'recall',run:()=>answer,valid,sent:()=>{
+        if(part&&valid())shown(this.db,this.scope,now,part)
+        else this.endStory()
+      }}
+    }
     const detailRequest=eventQuestion(q)
     if(detailRequest){
       if(this.profile()?.paused&&!detailRequest.implicit)return local('自动记忆暂停了，我先不翻以前的事。')
       if(this.group)detailRequest.room=false
       const lookup=()=>this.profile()?.paused?undefined:recallEvent(this.db,this.scope,
-        !this.group?this.links().current():undefined,detailRequest,now)
+        !this.group?this.links().current():undefined,detailRequest,now,detailRequest.trio||detailRequest.present?this.verifiedRole():undefined)
       const result=lookup()
       if(result)return {kind:result.follow?'story':'recall',run:()=>result.answer,
         valid:()=>{
@@ -437,17 +458,24 @@ export class Friend{
     // In a group association() sees only the speaker's public episodes.
     if(!this.profile()?.paused&&!sensitive.test(line)&&line.length<=70&&
       /^(?:哎|哎呀|唉|哈哈|突然|好|真|有点|我|咱|最近|今天|这几天|现在|又|想|好想|要不|好久|有空|好怀念|还想|看见|看到|一看到|每次|要是能)/.test(q)&&
-      /想吃|想喝|想去|想玩|想跑|想拍|想看|想念|馋|怀念|好久没|又想|再去|再来一次|好想|突然想起|让我想起|就想起|想再|想重温|想回|想坐|想逛|想打|想来点|想开|想尝|想做/.test(q)&&
+      /想(?:和|跟|与)(?:师傅猫|蛤蟆子|鸭仔)|想吃|想喝|想去|想玩|想跑|想拍|想看|想念|馋|怀念|好久没|又想|再去|再来一次|好想|突然想起|让我想起|就想起|想再|想重温|想回|想坐|想逛|想打|想来点|想开|想尝|想做/.test(q)&&
       !/搜索|查|预订|价格|推荐|机票|航班|天气|最新|难过|生气|伤心|分手|不开心|受伤|好累|压力|委屈|生病|新闻|生成|画一|帮我|私下|秘密|保密|不要|别说|别提|不想|不喜欢|打算查|我是谁|https?:|[<>@]/.test(q)){
-      const past=association(this.db,this.scope,line,linkedDM,true,now)
+      const role=this.verifiedRole()
+      const past=association(this.db,this.scope,line,linkedDM,true,now,role)
       if(past){
         const r=relationship(this.db,this.scope,linkedDM)
-        const prefix=(this.verifiedRole()??'')+(this.verifiedRole()?'，':'')
+        const prefix=role?role+'，':''
+        const valid=()=>{
+          if(this.profile()?.paused||this.verifiedRole()!==role)return false
+          const current=association(this.db,this.scope,line,this.group?undefined:this.links().current(),true,now,role)
+          return current?.id===past.id&&current.body===past.body&&current.fromRoom===past.fromRoom
+        }
         const quote=(past.fromRoom?'你在群里说过':'你说过')+'「'+past.body+'」'
         const ending=followThrough(q,past.body)??(r.familiar?'这次有什么新花样？':/吃|喝|馋/.test(q)?'这次还想来点一样的吗？':'那次你最喜欢哪一段呀？')
         return {kind:'association',run:()=>prefix+'我想起'+quote+'。'+ending,
-          valid:()=>association(this.db,this.scope,line,!this.group?this.links().current():undefined,true,now)?.id===past.id&&!this.profile()?.paused,
+          valid,
           sent:()=>{
+            if(!valid())return
             rememberSuggestion(this.db,this.scope,past.id,now)
             shown(this.db,this.scope,now,latestPointer(past))
           }}

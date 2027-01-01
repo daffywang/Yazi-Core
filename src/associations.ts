@@ -1,3 +1,4 @@
+import { initPeople, namedCompanions, tagPeople, trioCue, trioPartners, withPeople } from './participants.ts'
 import { neighbors } from './topic-neighbors.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { themes, vocabulary } from './themes.ts'
@@ -34,10 +35,15 @@ export function saveGraph(db:DatabaseSync,raw:unknown){
 }
 
 export function tagNote(db:DatabaseSync,id:number|bigint,body:string){
+  tagPeople(db,id,body)
+  tagTopics(db,id,body)
+}
+function tagTopics(db:DatabaseSync,id:number|bigint,body:string){
   const tags=topics(body)
   if(tags.length) db.prepare('INSERT OR IGNORE INTO note_topics SELECT ?,value FROM json_each(?)').run(id,JSON.stringify(tags))
 }
 export function initTopics(db:DatabaseSync){
+  initPeople(db)
   db.exec(`
     CREATE TABLE IF NOT EXISTS note_topics(
       note INTEGER NOT NULL REFERENCES friend_notes(id) ON DELETE CASCADE,
@@ -54,7 +60,7 @@ export function initTopics(db:DatabaseSync){
     );`)
   if(db.prepare('SELECT 1 FROM topic_release WHERE version=?').get(vocabulary)) return
   db.exec('DELETE FROM note_topics; DELETE FROM topic_release; DELETE FROM topic_graph')
-  for(const r of db.prepare("SELECT id,body FROM friend_notes WHERE kind='经历'").iterate()) tagNote(db,Number(r.id),String(r.body))
+  for(const r of db.prepare("SELECT id,body FROM friend_notes WHERE kind='经历'").iterate()) tagTopics(db,Number(r.id),String(r.body))
   db.prepare('INSERT INTO topic_release VALUES(?)').run(vocabulary)
 }
 
@@ -79,7 +85,7 @@ export function relationship(db:DatabaseSync,scope:Scope,link?:Link){
   const frequent=[...favorite].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([id])=>byId.get(id)?.[0]).join('、')
   return {count,familiar,frequent,first}
 }
-export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,automatic=false,now=0){
+export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,automatic=false,now=0,self?:string){
   const ids=topics(line)
   // A name from the speaker's own vocabulary may never occur in the
   // public catalog. Prefer exact evidence for such a name over loose topics.
@@ -97,14 +103,18 @@ export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,a
     for(const [topic,score] of graph[id]??[]) if(score>=690||groupOf(id,topic))
       weights.set(topic,Math.max(weights.get(topic)??0,score))
   }
+  const trio=trioCue.test(line)
+  const roles=trio?trioPartners(self):namedCompanions(line)
+  if(trio&&!roles.length)return
+  const join=withPeople(roles)
   const rows:Row[]=[]
   for(const [grant,member] of [scope,...(link?[[link.room,link.member] as Scope]:[])]){
     if(phrase){
       const direct=db.prepare(`SELECT n.id,n.at,n.body FROM recall_terms t JOIN friend_notes n ON n.id=t.note_id
         JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member
         WHERE t.term=? AND t.grant_id=? AND n.grant_id=? AND n.member=? AND f.paused=0 AND n.kind='经历'
-        AND instr(lower(n.body),?)>0 AND n.body<>? AND n.id<>? ORDER BY n.id DESC LIMIT 1`)
-        .get(Array.from(phrase).slice(0,2).join(''),grant,grant,member,phrase,line,Number(last?.note??-1))
+        AND instr(lower(n.body),?)>0 AND n.body<>? AND n.id<>?${join} ORDER BY n.id DESC LIMIT 1`)
+        .get(Array.from(phrase).slice(0,2).join(''),grant,grant,member,phrase,line,Number(last?.note??-1),...roles)
       if(direct){
         rows.push({id:Number(direct.id),at:Number(direct.at),body:String(direct.body),score:100000,fromRoom:grant!==scope[0]})
         continue
@@ -115,8 +125,8 @@ export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,a
       JOIN note_topics t ON t.topic=w.key JOIN friend_notes n ON n.id=t.note
       JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member
       WHERE n.grant_id=? AND n.member=? AND f.paused=0 AND n.kind='经历'
-      AND n.body<>? AND n.id<>? GROUP BY n.id ORDER BY score DESC,n.id DESC LIMIT 1`)
-      .get(JSON.stringify(Object.fromEntries(weights)),grant,member,line,Number(last?.note??-1))
+      AND n.body<>? AND n.id<>?${join} GROUP BY n.id ORDER BY score DESC,n.id DESC LIMIT 1`)
+      .get(JSON.stringify(Object.fromEntries(weights)),grant,member,line,Number(last?.note??-1),...roles)
     if(r) rows.push({id:Number(r.id),body:String(r.body),at:Number(r.at),score:Number(r.score),fromRoom:grant!==scope[0]})
   }
   return rows.sort((a,b)=>b.score-a.score||b.id-a.id)[0]

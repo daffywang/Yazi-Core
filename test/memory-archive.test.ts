@@ -121,3 +121,28 @@ test('retrieve a single older event by participant, location and activity withou
   assert.equal(old.valid!(),false)
   assert.doesNotMatch(f.plan('还记得大阪吃炸虾串那次吗？','ask2',now)!.run(),/炸虾串|火锅|雕像/)
 })
+
+test('upgrading a v2.8 archive derives roles once without changing the snapshot or retaining deleted edges',t=>{
+  const folder=mkdtempSync(join(tmpdir(),'yazi-participants-'))
+  const file=join(folder,'access.sqlite'),now=Date.now()
+  let d=new Directory(file,'qq')
+  const audit=new DatabaseSync(file)
+  t.after(()=>{audit.close();d.close();rmSync(folder,{force:true,recursive:true})})
+  d.redeem('dm','a',d.issue('dm',now),now)
+  d.friend(1,'a',false).observe('我和师傅猫在长沙看了鸭仔的照片，保密','a',now,0)
+  d.close()
+  audit.exec('DROP TABLE note_cast')
+  const snapshot=()=>['friend_notes','note_privacy','memory_generation'].map(t=>audit.prepare('SELECT * FROM '+t).all())
+  const before=snapshot()
+  for(let i=0;i<2;i++){
+    d=new Directory(file,'qq')
+    assert.deepEqual(snapshot(),before)
+    assert.deepEqual(audit.prepare('SELECT * FROM note_cast ORDER BY together').all().map(r=>Object.values(r)),
+      [[1,'鸭仔',0],[1,'师傅猫',1]])
+    if(!i)d.close()
+  }
+  assert.match(d.friend(1,'a',false).plan('我和师傅猫有哪些共同回忆？','q',now)!.run(),/长沙/)
+  d.revoke(1)
+  assert.deepEqual(audit.prepare('SELECT * FROM note_cast').all(),[])
+  assert.deepEqual(audit.prepare('PRAGMA foreign_key_check').all(),[])
+})

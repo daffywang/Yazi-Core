@@ -72,4 +72,5 @@ test('restored episodes answer detail questions offline without restoring an act
   assert.match(start.run(),/米粉/)
   start.sent!()
   assert.match(f.plan('那次为什么去的？','ask2',now)!.run(),/下雨/)
+  assert.match(f.plan('我和鸭仔有哪些共同回忆？','pair',now)!.run(),/长沙.*米粉/)
 })
