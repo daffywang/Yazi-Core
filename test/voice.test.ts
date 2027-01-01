@@ -1,3 +1,4 @@
+import { ListeningThread,pendingFragment,referent } from '../src/listening.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { firstPerson,nameReply,responseStyle,voiceDirection } from '../src/character.ts'
@@ -159,4 +160,37 @@ test('failed delivery cannot activate waiting or turn the other speaker into the
     assert.deepEqual(thread.read(1),[])
     assert.equal(author.listeningSession(now+600000),undefined)
   }finally{d.close()}
+})
+
+test('v3.3 pending text and the local prompt are bounded separately, missing context cannot resolve identity',()=>{
+  const thread=new ListeningThread(true,600000)
+  try{
+    for(const word of ['我和师傅猫在起点','后来蛤蟆子也来了',...Array.from({length:12},(_,i)=>'然后第'+i+'圈'),'最后回到终点']){
+      const line=word+'🥰弯道'.repeat(180)+word
+      thread.apply(pendingFragment(line,true)!,1)
+    }
+    const history=thread.read(1)
+    assert.ok(JSON.stringify(history).length<=8192)
+    assert.equal(history[1].omitted,true)
+    assert.match(referent('她是谁？',history),/拿不准/)
+    const messages=chatPayload({voice:{listen:true},facts:[],history,question:'我说完了'},'qq').messages
+    assert.match(messages[0].content,/省略/)
+    assert.match(messages[1].content,/起点.*omitted.*终点/)
+    assert.ok(messages[1].content.length<2250)
+    assert.ok(messages[1].content.isWellFormed())
+    const claim=thread.claimFinish(1)!
+    assert.ok(claim.current())
+    thread.apply(pendingFragment('刚才那句改成我最后在休息区')!,1)
+    assert.ok(!claim.current())
+    assert.match(thread.read(1).at(-1)!.question,/休息区/)
+  }finally{thread.close()}
+})
+
+test('v3.3 only explicit safe fragments may take the paragraph path',()=>{
+  for(const q of ['我刚才回家\n师傅猫，来接我','今天我刚回来\n帮我搜索新闻','昨天我在练车\nhttps://example.org',
+    '刚才那句改成我的密\n码是示例内容','我今天练车\n你觉得呢？','换个话题，清空上下文','我'+'好'.repeat(2000)]){
+    assert.equal(pendingFragment(q,true),undefined,q)
+  }
+  assert.ok(pendingFragment('我'+'好'.repeat(1999),true))
+  assert.equal(pendingFragment('赛道里好多车\n红旗了'),undefined)
 })

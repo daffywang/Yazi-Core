@@ -12,7 +12,7 @@ import { dispatchEvent } from '@tencent-connect/qqbot-nodejs/protocol'
 function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',local='我在呢'){
   const folder=mkdtempSync(join(tmpdir(),'yazi-bridge-'))
   const db=join(folder,'access.sqlite')
-  let now=Date.now(),n=0
+  let now=Date.now(),n=0,fail=false
   const admin=new Directory(db,'bot')
   for(const [kind,id] of [['dm','owner'],['group','room'],['dm','second']] as const)
     assert.ok(admin.redeem(kind,id,admin.issue(kind,now),now))
@@ -22,10 +22,11 @@ function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',lo
   admin.roster().setup('Kit','F')
   const sent:string[]=[],cloud:string[]=[],inputs:string[]=[]
   let access=new Directory(db,'bot')
+  let pauseModel:(()=>Promise<void>)|undefined
   const launch=()=>combined({app:'bot',access,path:join(folder,'core.sqlite'),clock:()=>now,pause:async()=>{},
-    model:async input=>{inputs.push(JSON.stringify(input));return local},
+    model:async input=>{inputs.push(JSON.stringify(input));await pauseModel?.();return local},
     gpt:async prompt=>{cloud.push(prompt);return answer(prompt)},
-    send:async(_,line)=>{sent.push(line)}})
+    send:async(_,line)=>{if(fail){fail=false;throw Error("no receipt")}sent.push(line)}})
   let hub=launch()
   t.after(()=>{hub.close();access.close();admin.close();rmSync(folder,{recursive:true,force:true})})
   const post=async(who:string,content:string,extra:Record<string,unknown>={},at=false)=>{
@@ -48,7 +49,12 @@ function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',lo
     return text.split('\n').at(-1)!
   }
   const link=async()=>assert.match(await post('b',await ticket()),/蛤蟆子.*已关联/)
-  return {admin,post,pin,ticket,link,sent,cloud,inputs,advance:(ms:number)=>{now+=ms},
+  const delayModel=()=>{
+    const started=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>()
+    pauseModel=()=>{started.resolve();return resume.promise}
+    return {started:started.promise,resume:resume.resolve}
+  }
+  return {admin,post,pin,ticket,link,sent,cloud,inputs,delayModel,failNext:()=>{fail=true},advance:(ms:number)=>{now+=ms},
     restart(){hub.close();access.close();access=new Directory(db,'bot');hub=launch()}}
 }
 
@@ -1020,8 +1026,8 @@ test('pending text is bounded, cleared by an explicit topic switch and inaccessi
   for(const word of ['开头','第二','第三','第四','最后'])await b.post('owner','我想说'+word)
   await b.post('owner','我说完了')
   const input=b.inputs.at(-1)!
-  assert.doesNotMatch(input,/开头/)
-  assert.equal(JSON.parse(input).history.length,4)
+  assert.match(input,/开头/)
+  assert.equal(JSON.parse(input).history.length,5)
   await b.post('owner','换个话题')
   assert.match(await b.post('owner','现在可以给建议了'),/哪件事/)
   await b.post('owner','等我说完再回')
@@ -1124,4 +1130,134 @@ test('a sensitive interruption never enters the local handover or the cloud',asy
   await b.post('owner','我说完了')
   assert.doesNotMatch(JSON.stringify(b.inputs)+JSON.stringify(b.cloud),/12345678/)
   assert.equal(b.admin.memorySummary(1).total,0)
+})
+
+test('v3.3 holds long paragraphs privately, keeps the opening, and answers a repeated finish only once',async t=>{
+  const b=fixture(t)
+  await b.post('owner','等我说完再回')
+  const story='我今天在赛道，'+'练习刹车点，'.repeat(32)+'\n最后还是冲出了赛道。'
+  for(const line of [story,'结果下雨了','第二圈好些','后来又出去了','后来又出去了','幸好没受伤','最后好累'])
+    assert.equal(await b.post('owner',line),'ignored')
+  const done=await Promise.all([b.post('owner','我说完了'),b.post('owner','讲完啦')])
+  assert.deepEqual(done,['我在呢','ignored'])
+  assert.equal(await b.post('owner','我说完了'),'ignored')
+  assert.equal(b.inputs.length,1)
+  const history=JSON.parse(b.inputs[0]).history
+  assert.equal(history.length,6)
+  assert.equal(history[0].question,story)
+  assert.equal(await b.post('owner','你怎么看？'),'我在呢')
+  assert.equal(b.inputs.length,2)
+  assert.equal(b.cloud.length,0)
+})
+
+test('v3.3 switches topic inline, replaces or retracts only pending text, and resolves the corrected name',async t=>{
+  const b=fixture(t)
+  await b.post('owner','等我说完再回')
+  for(const line of ['今天跑了排位赛','换个话题，我周末要去无锡','我会和蛤蟆子去','刚才那句改成我会和师傅猫去','最后想吃面','撤回上一句'])
+    assert.equal(await b.post('owner',line),'ignored')
+  assert.match(await b.post('owner','她是谁？'),/师傅猫/)
+  await b.post('owner','我说完了')
+  assert.deepEqual(JSON.parse(b.inputs.at(-1)!).history.map((r:any)=>r.question),['我周末要去无锡','我会和师傅猫去'])
+  assert.equal(b.cloud.length,0)
+  assert.equal(b.admin.memorySummary(1).total,0)
+})
+
+test('v3.3 group re-addressing resumes only the same listener after another member interrupts',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.post('a','鸭仔，等我说完再回')
+  await b.post('a','我刚到了大阪')
+  await b.post('b','鸭仔，等我说完再回')
+  await b.post('b','我去了西安')
+  assert.equal(await b.post('a','我在和别人说话'),'ignored')
+  await b.post('a','鸭仔，后来我到了通天阁')
+  const more='我等了好久，'+'排队的人很多，'.repeat(27)+'\n最后吃到了炸虾串'
+  assert.equal(await b.post('a',more),'ignored')
+  assert.equal(await b.post('a','我说完了'),'我在呢')
+  assert.match(b.inputs.at(-1)!,/大阪.*通天阁.*炸虾串/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/西安|和别人说话/)
+  assert.equal(await b.post('b','鸭仔，我说完了'),'我在呢')
+  assert.match(b.inputs.at(-1)!,/西安/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/通天阁/)
+  assert.equal(b.cloud.length,0)
+})
+
+test('v3.3 an unsuccessful delivery permits another finish and a new session can tell the same story',async t=>{
+  const b=fixture(t)
+  await b.post('owner','等我说完再回')
+  await b.post('owner','今天我在练车')
+  b.failNext()
+  assert.equal(await b.post('owner','我说完了'),'unknown')
+  assert.equal(await b.post('owner','我说完了'),'我在呢')
+  assert.equal(await b.post('owner','讲完了'),'ignored')
+  await b.post('owner','等我说完再回')
+  await b.post('owner','今天我在练车')
+  assert.equal(await b.post('owner','讲完了'),'我在呢')
+  assert.equal(b.inputs.length,3)
+  for(const input of b.inputs)assert.match(input,/今天我在练车/)
+})
+
+test('v3.3 a split secret disguised as a correction reaches neither a local model nor GPT',async t=>{
+  const b=fixture(t)
+  await b.post('owner','等我说完再回')
+  await b.post('owner','今天去了无锡')
+  const result=await b.post('owner','刚才那句改成我的密\n码是示例内容')
+  assert.match(result,/未发往云端/)
+  await b.post('owner','我说完了')
+  assert.doesNotMatch(JSON.stringify([b.inputs,b.cloud]),/示例内容/)
+  assert.match(b.inputs.at(-1)!,/今天去了无锡/)
+  assert.equal(b.admin.memorySummary(1).total,0)
+})
+
+test('v3.3 a silent group handover expires from the last accepted paragraph and cannot open general follow-ups',async t=>{
+  const b=fixture(t)
+  await b.post('a','鸭仔，等我说完再回')
+  b.advance(119000)
+  await b.post('a','今天我到了大阪')
+  b.advance(1200)
+  await b.post('a','后来去了公园')
+  b.advance(120000)
+  assert.equal(await b.post('a','我刚刚遇到了同事'),'ignored')
+  await b.post('a','鸭仔，最后回了家')
+  await b.post('a','其实还去了商店',{id:'shop'})
+  assert.equal(await b.post('a','其实还去了商店',{id:'shop'}),'duplicate')
+  assert.equal(await b.post('a','后来散了步'),'ignored')
+  assert.equal(await b.post('a','怎么查？'),'ignored')
+  await b.post('a','鸭仔，我说完了')
+  assert.match(b.inputs.at(-1)!,/大阪.*公园.*回了家.*商店.*散了步/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/同事|怎么查/)
+  assert.equal(b.cloud.length,0)
+})
+
+test('v3.3 group pending edits stay with their author, even for simultaneous finishes',async t=>{
+  const b=fixture(t)
+  await b.post('a','鸭仔，等我说完再回')
+  await b.post('a','我今天在无锡')
+  await b.post('a','换个话题，今天练车很开心')
+  await b.post('a','后来我去了西安')
+  await b.post('a','上句改成后来我去了长沙')
+  await b.post('b','鸭仔，等我说完再回')
+  await b.post('b','我去了大阪')
+  await Promise.all([b.post('a','鸭仔，我说完了'),b.post('b','鸭仔，我说完了')])
+  assert.equal(b.inputs.length,2)
+  const [a,c]=b.inputs.map(i=>JSON.parse(i).history.map((r:any)=>r.question).join('')).sort()
+  assert.deepEqual([a,c],['今天练车很开心后来我去了长沙','我去了大阪'].sort())
+  assert.equal(b.cloud.length,0)
+})
+
+test('v3.3 an edit during inference prevents sending a stale finish and permits a fresh answer',async t=>{
+  const b=fixture(t)
+  await b.post('owner','等我说完再回')
+  await b.post('owner','今天我去了西安')
+  const delay=b.delayModel()
+  const first=b.post('owner','我说完了')
+  await delay.started
+  try{
+    assert.equal(await b.post('owner','刚才那句改成今天我去了长沙'),'ignored')
+  }finally{delay.resume()}
+  assert.equal(await first,'unknown')
+  assert.equal(b.sent.length,1)
+  assert.equal(await b.post('owner','我说完了'),'我在呢')
+  assert.match(b.inputs.at(-1)!,/长沙/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/西安/)
 })

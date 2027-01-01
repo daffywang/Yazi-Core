@@ -1,5 +1,5 @@
 import { voiceDirection } from './character.ts'
-import { listeningIntent, canContinue, RecentCharacters } from './listening.ts'
+import { listeningIntent, pendingFragment, canContinue, RecentCharacters } from './listening.ts'
 import { timings, measure, elapsed } from './reply-timing.ts'
 import { archiveCommand } from './memory-archive.ts'
 import { linkToken, linkMessage } from './linked-memory.ts'
@@ -175,7 +175,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const refKey=grant.id+':'+event.sender
       const initial=friend?.listeningSession(now)
       const intent=(initial||/[她他]/.test(text))?listeningIntent(text):undefined
-      const listenCue=initial?!!intent:!!friend&&intent==='person'&&
+      const fragment=initial?.waiting?pendingFragment(text,!!(dm||group?.mentioned)):undefined
+      const listenCue=initial?!!intent||!!fragment:!!friend&&intent==='person'&&
         !!characters.get(refKey,now,friend.revision(),rule?.id,friend.verifiedRole())
       let waited=0
       let queued=false
@@ -217,8 +218,13 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
         }
         const direct=group?.mentioned||reason==='name'
+        // A line break must not turn a credential into an ordinary cloud
+        // question when it is rejected by the local paragraph classifier.
+        const blocked=initial?.waiting&&/[\r\n]/.test(text)&&
+          (sensitive.test(text)||sensitive.test(text.replace(/\s+/g,'')))
+        if(blocked&&group&&!direct)return skip('guard')
         const archive=archiveCommand.test(clean(event.text))
-        const drawing=access&&!archive?drawingRequest(event.text,!!event.photo):undefined
+        const drawing=access&&!archive&&!blocked?drawingRequest(event.text,!!event.photo):undefined
         const artFollow=group&&!direct&&drawing&&'repeat' in drawing&&drawing.repeat&&
           art.hasContext(grant.id,event.sender,access!.policy(now)?.version??-1,rule?.id)
         if(drawing)pathTaken='art'
@@ -233,8 +239,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return skip('guard')
         let revision=friend?.revision()
         let verified=friend?.verifiedRole()
-        let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
-        const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
+        let plan=plain&&group&&!blocked?friend!.plan(event.text,event.id,now):undefined
+        const localTurn=drawing||blocked?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
           !!direct,follow,friend?.name(),plan,explain,handover):
           group&&plan&&(direct||follow&&plan.kind!=='manage')?
             {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
@@ -269,13 +275,22 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         // Use the same durable event claim as media to reject QQ replays.
         // No model call, outgoing message or automatic note for a held line.
         const hold=initial?.waiting&&plain&&!plan&&!drawing&&!archive&&(dm||direct||follow)&&
-          !introduction(clean(event.text))&&!commandText(event.text)&&
-          listeningIntent(event.text,!!(dm||direct))==='story'
-        const media=hold?async()=>{
+          !introduction(clean(event.text))&&!commandText(event.text)?
+          (reason==='name'?pendingFragment(event.text,true):fragment):undefined
+        const finishing=initial&&plain&&!plan&&!drawing&&!localTurn&&listeningIntent(event.text)==='finish'?initial:undefined
+        const claim=revision!==undefined?finishing?.claimFinish(revision,rule?.id):undefined
+        const media=blocked?async():Promise<'sent'>=>{
+          await reply('这段话可能含有敏感信息，未发往云端，也没有加入倾听。去掉敏感内容再说吧。')
+          return 'sent'
+        }:finishing&&!claim?async()=>{
+          explain('duplicate')
+          return 'ignored' as const
+        }:hold&&initial?async()=>{
           if(selected()&&initial===friend?.listeningSession(clock())&&revision!==undefined&&
             directory.lookup(kind,id)?.id===grant.id&&friend.revision()===revision){
-            initial.append(event.text.trim(),'',revision,rule?.id)
-            explain('listening')
+            const changed=initial.apply(hold,revision,rule?.id)
+            if(group&&member&&changed)attention.listeningLine(event.sender,clock(),rule.id)
+            explain(changed?'listening':'duplicate')
           }else explain('changed')
           return 'ignored' as const
         }:drawing&&access?()=>{
@@ -352,7 +367,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
             explain('expired')
             throw Error('expired reply')
           }
-          if(initial&&listenCue&&initial!==friend?.listeningSession(clock())){
+          if((initial&&listenCue&&initial!==friend?.listeningSession(clock()))||(claim&&!claim.current())){
             explain('changed')
             throw Error('listening session changed')
           }
@@ -372,7 +387,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           if(/^(?:请求较多|前一条还在处理|这次没能生成|本地服务暂时不可用|消息已过期|已达到使用上限|GPT 暂时不可用|网页服务暂时限流|这次网页搜索没有成功|这次没有识别成功)/.test(answer))
             explain('fallback')
           if(!closed) try{
-            if(session&&session===friend?.listeningSession(clock())&&note!=='fallback'){
+            if(!blocked&&session&&session===friend?.listeningSession(clock())&&note!=='fallback'&&(!claim||claim.current())){
               const question=event.text.trim()
               const intent=plain&&!plan?listeningIntent(question):undefined
               if(intent==='story'&&observe&&revision!==undefined&&revision===friend.revision()&&canContinue(question,answer))
@@ -402,7 +417,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           if(ack&&!closed&&dm&&access) access.personal.markRead(grant.id,ack)
         }
         let seq=0
-        if(!localTurn&&!hold) try{seq=access?.receiving(grant.id,now)??0}catch{}
+        if(!localTurn&&!hold&&(!finishing||claim)) try{seq=access?.receiving(grant.id,now)??0}catch{}
         let state:Delivery='failed'
         if(turn&&!queued&&(direct||follow)&&!media&&!localTurn&&!event.photo&&!archive)queue.begin(turn)
         const timing={total:0,queue:waited,local:0,gpt:0}
@@ -414,6 +429,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           if(result==='ignored'&&!note)explain(localTurn?'ambient':'guard')
           return result
         }finally{
+          claim?.release()
           success=state==='sent'&&note!=='fallback'
           trace(state==='unknown'&&note==='fallback'?'unknown':note??state)
           timing.total=Math.round(performance.now()-started)

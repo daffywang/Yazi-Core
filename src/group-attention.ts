@@ -49,13 +49,23 @@ export class GroupAttention {
   private recent=new Map<string,{at:number,revision:number,flight:boolean,called:boolean,replyId?:string}>()
 
   private latest?:string
+  // A silently received paragraph renews only the listening conversation.
+  // It never grants a general follow-up, a quote target or a flight lookup.
+  private held?:{sender:string,at:number,revision:number}
+  listeningLine(sender:string,at:number,revision:number){
+    if(this.latest===sender)this.held={sender,at,revision}
+  }
   // Use order of receipt, not completion of asynchronous replies.
-  seen(sender:string){this.latest=sender}
+  seen(sender:string){
+    this.latest=sender
+    this.held=undefined
+  }
 
   select(event:Event,raw:any,now:number,stamp:number,revision:number,memberMode=false,listening=false):Reason|undefined{
     const text=event.text.trim()
     const adjacent=this.latest===event.sender
-    this.latest=event.sender
+    const held=this.held
+    this.seen(event.sender)
     if(text.length>2000||!text) return
     const others=Array.isArray(raw.mentions)&&raw.mentions.length>0
     if(others||/<@!?[^>]+>|(?:^|\s)@\S+/.test(text)) {
@@ -67,9 +77,18 @@ export class GroupAttention {
       event.text=question||(event.photo?'':'你好鸭仔')
       return 'name'
     }
+    const listeningTurn=memberMode&&listening&&!raw.message_reference&&!raw.attachments?.length
+    if(listeningTurn&&adjacent&&held?.sender===event.sender&&held.revision===revision&&
+      now>=held.at&&now-held.at<windowMs&&stamp>=Math.floor(held.at/1000)*1000&&
+      !event.photo&&!raw.msg_elements?.length&&!humanDirected.test(text)){
+      // Replays may be rejected by the durable claim after this check.
+      // Preserve the old timestamp until a new line has actually been accepted.
+      this.held=held
+      return 'followup'
+    }
     const last=this.recent.get(event.sender)
     if(!last||last.revision!==revision||now<last.at||now-last.at>=windowMs||
-      stamp<Math.floor(last.at/1000)*1000||event.photo||text.length>120) return
+      stamp<Math.floor(last.at/1000)*1000||event.photo||(!listeningTurn&&text.length>120)) return
     if(raw.msg_elements?.length||/^(记住|忘记|订阅|清空|绑定|本地[：:])/.test(text)) return
     if(raw.message_reference)return memberMode&&last.replyId&&raw.message_reference.message_id===last.replyId?'quote':undefined
     const line=withoutNumber(text)
@@ -88,10 +107,13 @@ export class GroupAttention {
     this.recent.delete(event.sender)
   }
 
-  forget(sender:string){this.recent.delete(sender)}
+  forget(sender:string){
+    this.recent.delete(sender)
+    if(this.held?.sender===sender)this.held=undefined
+  }
 
   answered(sender:string,at:number,revision:number,question:string,answer:string,receipt?:unknown){
-    this.recent.delete(sender)
+    this.forget(sender)
     if(question==='清空上下文') return
     if(this.recent.size>=100) this.recent.delete(this.recent.keys().next().value!)
     const id=(receipt as {id?:unknown}|null)?.id

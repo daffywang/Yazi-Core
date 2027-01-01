@@ -12,7 +12,7 @@ export function canContinue(question:string,answer:string){
 
 // Local-only, plain text. Do not turn questions about other people, controls,
 // links or operations into fragments just because a listener is active.
-type Turn={question:string,reply:string}
+type Turn={question:string,reply:string,omitted?:true}
 export type ListeningIntent='advice'|'finish'|'person'|'story'|'reset'
 const finish=/^(?:我|这回我)?(?:说完了|讲完了|说完啦|讲完啦)(?:[，, ]*你(?:说吧|说说|可以回了))?$|^(?:好了[，, ]*)?(?:你说吧|我说好了|轮到你了|你可以回了|你听懂了吗|你听明白了吗)$/
 const person=/^(?:那|所以)?[，, ]*([她他])(?:是(?:谁|哪位|你(?:的)?谁|我(?:的)?谁|我什么人|你什么人)|(?:和|跟)(?:我|你)(?:是)?什么关系)(?:来着)?$/
@@ -32,6 +32,35 @@ export function listeningIntent(text:string,explicitWait=false):ListeningIntent|
   if(humanDirected.test(line)||dialogStop.test(line)||request.test(line)||control.test(line)||
     question.test(raw)||!canContinue(raw,''))return
   if(narrative.test(line)||explicitWait)return 'story'
+}
+
+// Only a confirmed "wait" session can accept a paragraph or an edit.
+// Do not broaden the short cues used for ordinary group participation.
+type Fragment={kind:'add'|'topic'|'replace',body:string}|{kind:'undo'}
+const topic=/^(?:换个话题|换个事|说点别的|我?重新说|我从头说)[，,。:：\s]+/
+const replace=/^(?:(?:刚才那句|上(?:一)?句)(?:我?说错了)?[，, ]*(?:改成|改为|应该是)|更正上一句)[，,:：\s]*/
+const undo=/^(?:我?撤回上一句|刚才那句不算|上一句作废)[。！! ]*$/
+function plainStory(raw:string){
+  const flat=raw.replace(/[\r\n]+/g,' '),compact=raw.replace(/\s+/g,'')
+  if(!compact||sensitive.test(flat)||sensitive.test(compact)||unsafe.test(flat)||unsafe.test(compact))return false
+  if(/约定|记录|记忆|上下文|已过期|未开启|无权|授权|上限|暂时不可用/.test(compact))return false
+  return raw.split(/[\r\n]+/).every(line=>{
+    const q=line.trim()
+    return !humanDirected.test(q)&&!dialogStop.test(q)&&!control.test(q)&&!request.test(q)&&
+      !question.test(q)&&!adviceFollowUp(q)&&!finish.test(q)&&!fresh.test(q)
+  })
+}
+export function pendingFragment(text:string,explicit=false):Fragment|undefined{
+  if(text.length>2000)return
+  const raw=text.trim().replace(/^小?鸭仔[，,！!：: ]*/,'')
+  if(undo.test(raw))return {kind:'undo'}
+  const kind=topic.test(raw)?'topic':replace.test(raw)?'replace':'add'
+  const body=(kind==='topic'?raw.replace(topic,''):kind==='replace'?raw.replace(replace,''):raw).trim()
+  if(kind==='add'){
+    if(!explicit&&!narrative.test(body))return
+    if(safe(raw)&&listeningIntent(raw,true)!=='story')return
+  }
+  if(plainStory(body))return {kind,body}
 }
 
 export type Focus='师傅猫'|'蛤蟆子'|'unclear'
@@ -68,13 +97,15 @@ export class RecentCharacters{
 export function referent(text:string,history:Turn[],speaker?:string,focus?:Focus){
   const q=text.trim().replace(/^小?鸭仔[，,！!：: ]*/,'').replace(/[呀啊呢~～。！？!? ]+$/,'')
   const pronoun=person.exec(q)?.[1]
-  let story=''
+  let story='',incomplete=false
   for(const turn of history){
+    if(turn.omitted){incomplete=true;continue}
     const line=turn.question.trim().replace(/^小?鸭仔[，,！!：: ]*/,'')
     const correction=/^(?:我?说错了|不对|更正一下|不是(?:师傅猫|蛤蟆子))[，, ]*(?:我说的)?(?:是|应该是)(师傅猫|蛤蟆子)[呀啊。！! ]*$/.exec(line)
+    if(correction)incomplete=false
     story=correction?correction[1]:story+'\n'+line
   }
-  const name=focus??namedCharacter(story)
+  const name=focus??(incomplete?'unclear':namedCharacter(story))
   if(!pronoun||!name||name==='unclear'||(name==='师傅猫')!==(pronoun==='她'))
     return '我还拿不准你指的是谁，能说一下名字吗？'
   const cat=name==='师傅猫'
@@ -102,22 +133,90 @@ export class ListeningThread{
   close(){clearTimeout(this.expiry);this.clear()}
 
   read(revision:number,rule?:number){
-    if(this.revision!==revision||this.rule!==rule)this.clear()
+    this.sync(revision,rule)
     return this.turns.map(t=>({...t}))
   }
-  clear(){this.turns=[]}
-  append(question:string,reply:string,revision:number,rule?:number){
-    if(!canContinue(question,reply)){this.clear();return}
+  private finished=false
+  private pending?:symbol
+  private changed(){
+    this.finished=false
+    this.pending=undefined
+  }
+  clear(){this.turns=[];this.changed()}
+
+  // A failed QQ send releases this claim. Editing while a reply is being
+  // generated invalidates the outdated answer before it can be delivered.
+  claimFinish(revision:number,rule?:number){
+    this.sync(revision,rule)
+    if(this.finished||this.pending)return
+    const token=this.pending=Symbol()
+    const current=()=>this.pending===token
+    return {current,release:()=>{if(current())this.pending=undefined}}
+  }
+  private sync(revision:number,rule?:number){
     if(this.revision!==revision||this.rule!==rule)this.clear()
     this.revision=revision
     this.rule=rule
-    this.turns.push({question,reply})
-    if(this.turns.length>4)this.turns.shift()
+  }
+  apply(fragment:Fragment,revision:number,rule?:number){
+    this.sync(revision,rule)
+    const last=this.turns.at(-1)
+    if(fragment.kind==='add'&&last?.question===fragment.body&&!last.reply)return false
+    if(fragment.kind==='topic')this.clear()
+    if(fragment.kind==='undo'||fragment.kind==='replace'){
+      if(last&&!last.reply&&!last.omitted)this.turns.pop()
+    }
+    this.changed()
+    if(fragment.kind!=='undo')this.store({question:fragment.body,reply:''})
+    return true
+  }
+  append(question:string,reply:string,revision:number,rule?:number){
+    if(!canContinue(question,reply)){this.clear();return}
+    this.sync(revision,rule)
+    this.changed()
+    this.store({question,reply})
+  }
+  private store(turn:Turn){
+    this.turns.push(turn)
+    // Charge for fields too, so even single-character bursts stay bounded.
+    // Retain the opening and a contiguous tail, marking missing context.
+    if(JSON.stringify(this.turns).length>8192){
+      if(!this.turns[1].omitted)this.turns.splice(1,0,gap)
+      while(this.turns.length>3&&JSON.stringify(this.turns).length>8192)this.turns.splice(2,1)
+    }
   }
   delivered(intent:ListeningIntent|undefined){
     if(intent==='person')return
     if(intent==='reset'){this.clear();return}
     this.waiting=false
-    if(intent!=='finish')this.clear()
+    if(intent==='finish')this.finished=!!this.turns.length
+    else this.clear()
   }
+}
+
+const gap:Turn={question:'',reply:'',omitted:true}
+
+// Leave room for the persona, the live request and generation on the 4B
+// profile. Serialize only complete turns where possible, never broken JSON.
+export function listeningExcerpt(history:Turn[]){
+  const limit=2200
+  if(JSON.stringify(history).length<=limit)return history
+  const first=history[0],last=history.at(-1)!
+  const view=[first,gap,last]
+  if(first===last||JSON.stringify(view).length>limit){
+    const start=Array.from(first.question).slice(0,240).join('')
+    const tail=Array.from(last.question)
+    const partial=[{question:start,reply:''},gap,{question:'',reply:''}]
+    // Count escaped JSON and UTF-16 units, but cut only at code point boundaries.
+    let remaining=limit-JSON.stringify(partial).length
+    let i=tail.length
+    while(i>0&&(remaining-=JSON.stringify(tail[i-1]).length-2)>=0)i--
+    partial[2].question=tail.slice(i).join('')
+    return partial
+  }
+  for(let i=history.length-2;i>0&&!history[i].omitted;i--){
+    view.splice(2,0,history[i])
+    if(JSON.stringify(view).length>limit){view.splice(2,1);break}
+  }
+  return view
 }

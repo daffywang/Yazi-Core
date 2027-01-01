@@ -57,7 +57,7 @@ export function personalReply(q:string,role:string|undefined,turn:number):{text:
   const name=role==='蛤蟆子'?'老搭档，':role==='师傅猫'?'师傅猫，':''
   const pick=(a:string,b:string,c:string)=>[a,b,c][turn%3]
   if(/^(?:你)?(?:先听我说|先别回|先别回复|先别插话)?(?:等我|听我|让我)(?:把话)?(?:说|讲)完(?:了)?(?:你)?再(?:说|回|回复|回答|给建议)$/.test(line))
-    return {text:'嗯，我先听。分几句说就好，我能接着最近四句聊。说完发「我说完了」，想听建议就问「你怎么看」。',change:'wait'}
+    return {text:'嗯，我先听。慢慢说，可以分几条发。改口就发「刚才那句改成……」。说完发「我说完了」，想听建议就问「你怎么看」。',change:'wait'}
   const request=line.replace(/^(?:今天|最近|现在)?我(?:今天|最近|现在)?(?:有点|很|好|特别)?(?:难过|累了?|委屈|不开心|心情不好)/,'')
   if(/^(?:你)?(?:先|就)?听我(?:说|讲|说说|讲讲)(?:就好|就行)?(?:先?别(?:给(?:我)?建议|讲道理|分析|出主意))?$|^(?:我只想说说|先别给我建议|先别给建议|别给我建议|先听我说完|听我说完就好)$/.test(request))
     return {text:pick('好，'+name+'我听着。你慢慢说。','嗯，我先听，不急着出主意。','你说吧，我听着呢。'),change:'listen'}
