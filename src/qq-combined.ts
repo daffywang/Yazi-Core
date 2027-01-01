@@ -1,12 +1,14 @@
-import { adviceFollowUp, voiceDirection } from './character.ts'
+import { voiceDirection } from './character.ts'
+import { listeningIntent, canContinue, RecentCharacters } from './listening.ts'
 import { timings, measure, elapsed } from './reply-timing.ts'
 import { archiveCommand } from './memory-archive.ts'
 import { linkToken, linkMessage } from './linked-memory.ts'
-import { clean } from './friend-signals.ts'
+import { commandText } from './personal.ts'
+import { clean, introduction } from './friend-signals.ts'
 import type { Sheets } from './character-sheets.ts'
 import { drawingRequest, type DrawImage } from './draw.ts'
 import { DrawReplies, canDraw, type SendPicture } from './qq-draw.ts'
-import { canContinue, GroupSocial } from './group-social.ts'
+import { GroupSocial } from './group-social.ts'
 import type { Path, Reason } from './reply-reasons.ts'
 import { GroupQueue, messageAgeMs } from './group-queue.ts'
 import { sensitive } from './sensitive.ts'
@@ -47,9 +49,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
   const directory=access??new Directory(':memory:',app)
   const art=new DrawReplies({sheets,generate,deliver,clock,send,fetchImage})
   const run=sharedModel(model,clock)
-  // Separate from the serializable style hints. Keep at most one short,
-  // delivered exchange for a local handover in this listening session.
-  const listening=new WeakMap<object,{revision:number,rule?:number,question:string,reply:string}>()
+  const characters=new RecentCharacters()
   type Peer={core:Core,attention:GroupAttention,active:number,removed:boolean}
   const peers=new Map<number,Peer>()
   let closed=false
@@ -171,6 +171,12 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         return 'duplicate'
       }
       const turn=group&&member?{id:event.id,grant:grant.id,rule:rule.id,sender:group.sender,at:now,stamp}:undefined
+      const friend=access?.friend(grant.id,event.sender,!!group)
+      const refKey=grant.id+':'+event.sender
+      const initial=friend?.listeningSession(now)
+      const intent=(initial||/[她他]/.test(text))?listeningIntent(text):undefined
+      const listenCue=initial?!!intent:!!friend&&intent==='person'&&
+        !!characters.get(refKey,now,friend.revision(),rule?.id,friend.verifiedRole())
       let waited=0
       let queued=false
       let conversationStamp=stamp
@@ -178,7 +184,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       try{
         if(turn&&group&&!group.mentioned&&queue.continues(turn)&&text.length<=120&&
           !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
-          !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&queuedQuestion(text)){
+          !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&(queuedQuestion(text)||listenCue)){
           pathTaken='followup'
           const version=directory.policy(now)?.version
           const result=await queue.wait(turn)
@@ -198,8 +204,9 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         }else if(group)queue.cancel()
         let peer=peers.get(grant.id)
         const attention=peer?.attention??new GroupAttention()
-        const friend=access?.friend(grant.id,event.sender,!!group)
-        const handover=member&&adviceFollowUp(text)&&!!friend?.listeningSession(clock())
+        if(queued&&listenCue&&initial!==friend?.listeningSession(clock()))return skip('changed')
+        if(group?.mentioned)attention.seen(group.sender)
+        const handover=member&&listenCue
         const reason=group&&!group.mentioned&&rule?attention.select(group,data,clock(),conversationStamp,rule.id,member,handover):undefined
         if(queued&&reason!=='followup')return skip('guard')
         if(group&&!group.mentioned&&handover&&!reason)return skip('ambient')
@@ -220,6 +227,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           art.forget(grant.id,event.sender)
         const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
           (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
+        if(plain)event.allowListening=true
         // Link codes and commands never enter a model, search, image or social prompt.
         if(linkToken.test(text)&&!(plain&&group&&direct&&/^确认关联\s+L-[a-f0-9]{16}$/i.test(clean(event.text)))) return 'ignored'
         if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return skip('guard')
@@ -227,7 +235,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         let verified=friend?.verifiedRole()
         let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
         const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
-          !!direct,follow,friend?.name(),plan,explain):
+          !!direct,follow,friend?.name(),plan,explain,handover):
           group&&plan&&(direct||follow&&plan.kind!=='manage')?
             {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
         if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn&&!artFollow))
@@ -237,14 +245,16 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           (!localTurn||clock()-stamp<=30000))
         if(!peer){
           const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
-            listeningHistory:access?sender=>{
+            listeningHistory:access?(sender,person)=>{
               const author=access.friend(grant.id,sender,kind==='group')
               const session=author.listeningSession(clock())
-              if(!session)return
-              const last=listening.get(session)
-              if(!last||last.revision!==author.revision()||
-                (kind==='group'&&last.rule!==access.groupRule(grant.id)?.id))return []
-              return [{question:last.question,reply:last.reply}]
+              if(!session&&!person)return
+              const ruleId=kind==='group'?access.groupRule(grant.id)?.id:undefined
+              const verified=author.verifiedRole()
+              const version=author.revision()
+              if(session)return {history:session.read(version,ruleId),verified}
+              const focus=characters.get(grant.id+':'+sender,clock(),version,ruleId,verified)
+              if(focus)return {history:[],focus,verified}
             }:undefined,
             localContext:access?(sender,q)=>{
               const author=access.friend(grant.id,sender,kind==='group')
@@ -256,9 +266,21 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         }
         // Snapshot permission at receipt. A queued message cannot inherit a later grant.
         const policy=!localTurn&&access&&(gpt||drawing)?access.policy(now):undefined
-        const media=drawing&&access?()=>{
-          const session=friend?.listeningSession(clock())
-          if(session)listening.delete(session)
+        // Use the same durable event claim as media to reject QQ replays.
+        // No model call, outgoing message or automatic note for a held line.
+        const hold=initial?.waiting&&plain&&!plan&&!drawing&&!archive&&(dm||direct||follow)&&
+          !introduction(clean(event.text))&&!commandText(event.text)&&
+          listeningIntent(event.text,!!(dm||direct))==='story'
+        const media=hold?async()=>{
+          if(selected()&&initial===friend?.listeningSession(clock())&&revision!==undefined&&
+            directory.lookup(kind,id)?.id===grant.id&&friend.revision()===revision){
+            initial.append(event.text.trim(),'',revision,rule?.id)
+            explain('listening')
+          }else explain('changed')
+          return 'ignored' as const
+        }:drawing&&access?()=>{
+          characters.clear(refKey)
+          friend?.listeningSession(clock())?.clear()
           attention.forget(event.sender)
           peer!.core.clearContext(event.sender,id)
           return art.reply({access,grant:grant.id,event,stamp,request:drawing,revision:rule?.id,policy,
@@ -330,6 +352,10 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
             explain('expired')
             throw Error('expired reply')
           }
+          if(initial&&listenCue&&initial!==friend?.listeningSession(clock())){
+            explain('changed')
+            throw Error('listening session changed')
+          }
           if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole())){
             explain('changed')
             throw Error('GPT permission changed')
@@ -346,15 +372,19 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           if(/^(?:请求较多|前一条还在处理|这次没能生成|本地服务暂时不可用|消息已过期|已达到使用上限|GPT 暂时不可用|网页服务暂时限流|这次网页搜索没有成功|这次没有识别成功)/.test(answer))
             explain('fallback')
           if(!closed) try{
-            if(session&&session===friend?.listeningSession(clock())){
-              listening.delete(session)
+            if(session&&session===friend?.listeningSession(clock())&&note!=='fallback'){
               const question=event.text.trim()
-              if(observe&&!plan&&revision!==undefined&&revision===friend.revision()&&
-                !adviceFollowUp(question)&&canContinue(question,answer))
-                listening.set(session,{question,reply:answer,revision,rule:rule?.id})
+              const intent=plain&&!plan?listeningIntent(question):undefined
+              if(intent==='story'&&observe&&revision!==undefined&&revision===friend.revision()&&canContinue(question,answer))
+                session.append(question,answer,revision,rule?.id)
+              else session.delivered(intent)
             }
             if(plan?.sent) plan.sent()
             else friend?.endStory()
+            if(!session&&plain&&(dm||direct||follow)&&note!=='fallback'&&revision!==undefined&&
+              revision===friend.revision()&&(!plan||plan.kind==='recall')&&canContinue(event.text,answer))
+              characters.answered(refKey,event.text,clock(),revision,rule?.id,verified)
+            else characters.clear(refKey)
           }catch{}
           if(observe&&!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id){
             // A note write failure cannot turn a successful QQ delivery into a retry.
@@ -365,16 +395,16 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
               (direct||follow||plan.kind==='persona'||plan.kind==='intro')
             if((!localTurn||addressedLocal)&&note!=='fallback'){
               attention.answered(group.sender,clock(),rule.id,group.text,answer,receipt)
-              if(!localTurn&&social?.revision===rule.id)social.answered(group,answer,clock())
+              if(!session&&!localTurn&&social?.revision===rule.id)social.answered(group,answer,clock())
             }else attention.forget(group.sender)
             localTurn?.sent?.(answer,clock())
           }
           if(ack&&!closed&&dm&&access) access.personal.markRead(grant.id,ack)
         }
         let seq=0
-        if(!localTurn) try{seq=access?.receiving(grant.id,now)??0}catch{}
+        if(!localTurn&&!hold) try{seq=access?.receiving(grant.id,now)??0}catch{}
         let state:Delivery='failed'
-        if(turn&&!queued&&(direct||follow)&&!drawing&&!localTurn&&!event.photo&&!archive)queue.begin(turn)
+        if(turn&&!queued&&(direct||follow)&&!media&&!localTurn&&!event.photo&&!archive)queue.begin(turn)
         const timing={total:0,queue:waited,local:0,gpt:0}
         peer.active++
         try{

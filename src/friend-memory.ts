@@ -112,11 +112,8 @@ export class Friend{
     this.group=group
   }
   currentVoice(now:number){return this.voice.read(this.scope,this.verifiedRole(),now)}
-  // Opaque key for the local model. A new listening request gets a new
-  // object, even if it arrived at exactly the same clock time.
-  listeningSession(now:number):object|undefined{
-    const state=this.voice.current(this.scope,this.verifiedRole(),now)
-    if(state.listenUntil>now)return state
+  listeningSession(now:number){
+    if(this.voice.pending(this.scope,now))return this.voice.thread(this.scope,this.verifiedRole(),now)
   }
   endStory(){forgetStory(this.db,this.scope)}
   private profile(){return this.db.prepare('SELECT name,paused,revision FROM friends WHERE grant_id=? AND member=?').get(...this.scope) as Profile|undefined}
@@ -363,6 +360,11 @@ export class Friend{
       const first=pair&&find(pair[1]),second=pair&&find(pair[2])
       if(first&&second&&first!==second){
         const cat=contacts.find(c=>c.role==='师傅猫')!,frog=contacts.find(c=>c.role==='蛤蟆子')!
+        if(pair&&(pair[1]==='我'||pair[2]==='我')){
+          return local(this.verifiedRole()==='蛤蟆子'?
+            '师傅猫是你的女朋友，也是我的好朋友。你嘛，是跟我一起长大的发小呀。':
+            '蛤蟆子是你的男朋友，也是我的发小。你也是我的好朋友呀。')
+        }
         return local(cat.alias+' 是师傅猫，'+frog.alias+' 是蛤蟆子。师傅猫是蛤蟆子的女朋友，他们都是我的好朋友。')
       }
       for(const c of contacts){

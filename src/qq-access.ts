@@ -107,7 +107,7 @@ export class Directory {
     this.cloud=new MemoryCloud(this.db,this.app)
     this.db.exec('COMMIT')
   }
-  close(){this.db.close()}
+  close(){this.voice.close();this.db.close()}
   list(){
     return this.db.prepare('SELECT id, kind, created FROM grants WHERE app=? ORDER BY id').all(this.app) as Grant[]
   }

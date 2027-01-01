@@ -1,15 +1,23 @@
+import { ListeningThread } from './listening.ts'
 import type { Voice } from './character.ts'
 
 type Scope=[number,string]
-type State={turn:number,until:number,listenUntil:number,role?:string}
-export type ToneChange='listen'|'normal'
+type State={turn:number,until:number,listenUntil:number,thread?:ListeningThread,role?:string}
+export type ToneChange='listen'|'wait'|'normal'
 const listening=600000
 const rotation=86400000
 
-// Process-local. Keep a rotation counter and explicit listening preference,
-// never the message, inferred mood or names supplied in conversation.
+// Process-local. Only the verified role and listening flag are public hints.
+// The separate dialogue buffer is never returned by read().
 export class VoiceTurns{
   private states=new Map<string,State>()
+  close(){
+    for(const state of this.states.values())state.thread?.close()
+    this.states.clear()
+  }
+  pending([id,member]:Scope,now:number){
+    return (this.states.get(id+':'+member)?.listenUntil??0)>now
+  }
   current([id,member]:Scope,role:string|undefined,now:number){
     const state=this.states.get(id+':'+member)
     if(state&&state.role===role&&state.until>now&&state.until-now<=rotation)return state
@@ -19,13 +27,26 @@ export class VoiceTurns{
     const listen=this.current(scope,verified,now).listenUntil>now
     if(verified||listen)return {...(verified?{verified}:{}),...(listen?{listen}:{})}
   }
+  thread(scope:Scope,role:string|undefined,now:number){
+    const state=this.current(scope,role,now)
+    if(state.listenUntil>now)return state.thread
+    state.thread?.clear()
+  }
   delivered(scope:Scope,role:string|undefined,now:number,change?:ToneChange){
     const previous=this.current(scope,role,now)
     const key=scope.join(':')
     this.states.delete(key)
-    if(this.states.size>=256)this.states.delete(this.states.keys().next().value!)
+    if(this.states.size>=256){
+      const oldest=this.states.keys().next().value!
+      this.states.get(oldest)?.thread?.close()
+      this.states.delete(oldest)
+    }
+    const start=change==='listen'||change==='wait'
+    const keep=!change&&previous.listenUntil>now
+    if(!keep)previous.thread?.close()
     this.states.set(key,{role,turn:previous.turn+1,until:now+rotation,
-      listenUntil:change==='listen'?now+listening:change==='normal'?0:previous.listenUntil})
+      thread:start?new ListeningThread(change==='wait',listening):keep?previous.thread:undefined,
+      listenUntil:start?now+listening:keep?previous.listenUntil:0})
   }
 }
 
@@ -35,6 +56,8 @@ export function personalReply(q:string,role:string|undefined,turn:number):{text:
   const line=q.replace(/[，, ]/g,'').replace(/[呀吗呢啊？?！!。~～]+$/,'')
   const name=role==='蛤蟆子'?'老搭档，':role==='师傅猫'?'师傅猫，':''
   const pick=(a:string,b:string,c:string)=>[a,b,c][turn%3]
+  if(/^(?:你)?(?:先听我说|先别回|先别回复|先别插话)?(?:等我|听我|让我)(?:把话)?(?:说|讲)完(?:了)?(?:你)?再(?:说|回|回复|回答|给建议)$/.test(line))
+    return {text:'嗯，我先听。分几句说就好，我能接着最近四句聊。说完发「我说完了」，想听建议就问「你怎么看」。',change:'wait'}
   const request=line.replace(/^(?:今天|最近|现在)?我(?:今天|最近|现在)?(?:有点|很|好|特别)?(?:难过|累了?|委屈|不开心|心情不好)/,'')
   if(/^(?:你)?(?:先|就)?听我(?:说|讲|说说|讲讲)(?:就好|就行)?(?:先?别(?:给(?:我)?建议|讲道理|分析|出主意))?$|^(?:我只想说说|先别给我建议|先别给建议|别给我建议|先听我说完|听我说完就好)$/.test(request))
     return {text:pick('好，'+name+'我听着。你慢慢说。','嗯，我先听，不急着出主意。','你说吧，我听着呢。'),change:'listen'}

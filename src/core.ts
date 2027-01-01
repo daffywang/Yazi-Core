@@ -1,4 +1,5 @@
-import { adviceFollowUp, firstPerson, type Voice } from './character.ts'
+import { firstPerson, type Voice } from './character.ts'
+import { listeningIntent, referent, type Focus } from './listening.ts'
 import type { Explain } from './reply-reasons.ts'
 import { elapsed } from './reply-timing.ts'
 import { labelRequest } from './friend-signals.ts'
@@ -16,8 +17,8 @@ type Turn={question:string,reply:string}
 export type ModelInput={voice?:Voice,question:string,facts:string[],friend?:string[],history?:Turn[],social?:SocialCue}
 export type Model=(input:ModelInput)=>Promise<string>
 export type Event=DirectEvent & {group:string,mentioned:boolean}
-export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
-type Options={listeningHistory?:(sender:string)=>Turn[]|undefined,localContext?:(sender:string,query:string)=>{friend:string[],voice?:Voice},grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
+export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo,allowListening?:boolean}
+type Options={listeningHistory?:(sender:string,person:boolean)=>{history:Turn[],verified?:string,focus?:Focus}|undefined,localContext?:(sender:string,query:string)=>{friend:string[],voice?:Voice},grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type LocalCommand=(text:string)=>string|undefined
 type MediaReply=()=>Promise<'sent'|'unknown'|'ignored'|'duplicate'>
 type Reply=(text:string)=>Promise<void>
@@ -126,6 +127,7 @@ export class Core {
     const rate=scope==='c2c'||cloud?.unlimited?'ok':this.limit(room,user)
     if(rate==='silent') return finish('limited')
     let answer='请求较多，请稍后再试。'
+    let delivered:(()=>void)|undefined
     if(ping) answer='Nie～私聊已连接。'+(cloud?'云端已授权。':'当前使用本地模型。')
     else if(rate==='ok'&&scope==='group'&&!e.photo&&e.text==='你好鸭仔') answer='Nie～我在呀！'
     else if(rate==='ok'&&this.pending<10){
@@ -149,7 +151,11 @@ export class Core {
         if(stillAddressed&&!stillAddressed()) return '群聊接话设置已变更。'
         return this.answer(e,room,user,now,model,cloud,command)
       })
-      const done=job.then(()=>{},()=>{})
+      // A following DM can depend on state committed by the send receipt.
+      // Keep the queue ordered through delivery, even if a model is instant.
+      const receipt=scope==='c2c'?Promise.withResolvers<void>():undefined
+      delivered=receipt?.resolve
+      const done=job.then(()=>receipt?.promise,()=>receipt?.promise)
       this.tails.set(lane,done)
       void done.then(()=>{if(this.tails.get(lane)===done) this.tails.delete(lane)})
       try{answer=await Promise.race([job,waiting.promise])}catch(error){
@@ -158,6 +164,7 @@ export class Core {
       finally{this.pending--}
     }
     try{await send(answer)}catch{return finish('unknown')}
+    finally{delivered?.()}
     return finish('sent')
   }
 
@@ -184,16 +191,19 @@ export class Core {
       const local=command(text)
       if(local!==undefined) return local
     }
-    // Do not forward a local disclosure, saved notes or an unrelated
-    // earlier GPT topic with a short request to give advice.
-    if(!photo&&adviceFollowUp(text)){
-      const history=this.cfg.listeningHistory?.(sender)
-      if(history){
-        if(!history.length)return '你想听我对哪件事的看法？给我一点线索就好。'
-        const out=await model({question:text,history,facts:[]})
-        if(!out?.trim())throw new InvalidReply()
-        return out.trim().slice(0,1800)
-      }
+    // The listener never imports earlier DM history, saved facts or a
+    // different GPT thread. Its short turns go only to the on-device model.
+    const intent=event.allowListening&&!photo&&listeningIntent(text)
+    const listening=intent&&this.cfg.listeningHistory?.(sender,intent==='person')
+    if(listening){
+      const {history,verified}=listening
+      if(intent==='reset')return '好，从这里重新听。'
+      if(intent==='person')return referent(text,history,verified,listening.focus)
+      if(intent==='advice'&&!history.length)return '你想听我对哪件事的看法？给我一点线索就好。'
+      if(intent==='finish'&&!history.length)return '我没接到前面的细节，能再说一句最想让我听到的吗？'
+      const out=await model({question:text,history,facts:[]})
+      if(!out?.trim())throw new InvalidReply()
+      return out.trim().slice(0,1800)
     }
     if(cloud){
       if(this.routers.size>=100) this.routers.delete(this.routers.keys().next().value!)

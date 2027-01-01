@@ -2,6 +2,7 @@
 // are accepted. Keep delivery (QQ accepted the reply) distinct from reading it.
 export const paths={dm:'私聊',at:'群聊 @',name:'点名',followup:'连续对话',quote:'引用鸭仔',ambient:'普通群消息',art:'生图'}
 export const reasons={
+  listening:'正在等这位成员说完，暂不回复',
   pending:'正在处理',sent:'QQ 已接受回复',unknown:'未确认 QQ 接受回复',failed:'处理失败',
   duplicate:'跳过重复消息',limited:'触发群内频率限制',mode:'当前群设置不接普通消息',
   stale:'时间戳异常或消息过期',other:'指向他人或不符合引用条件',guard:'不符合指令或媒体条件',

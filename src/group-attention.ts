@@ -49,7 +49,10 @@ export class GroupAttention {
   private recent=new Map<string,{at:number,revision:number,flight:boolean,called:boolean,replyId?:string}>()
 
   private latest?:string
-  select(event:Event,raw:any,now:number,stamp:number,revision:number,memberMode=false,adviceHandover=false):Reason|undefined{
+  // Use order of receipt, not completion of asynchronous replies.
+  seen(sender:string){this.latest=sender}
+
+  select(event:Event,raw:any,now:number,stamp:number,revision:number,memberMode=false,listening=false):Reason|undefined{
     const text=event.text.trim()
     const adjacent=this.latest===event.sender
     this.latest=event.sender
@@ -70,11 +73,15 @@ export class GroupAttention {
     if(raw.msg_elements?.length||/^(记住|忘记|订阅|清空|绑定|本地[：:])/.test(text)) return
     if(raw.message_reference)return memberMode&&last.replyId&&raw.message_reference.message_id===last.replyId?'quote':undefined
     const line=withoutNumber(text)
-    if(humanDirected.test(line)||dialogStop.test(line)){
+    if(humanDirected.test(line)||dialogStop.test(line)&&!listening){
       this.recent.delete(event.sender)
       return
     }
-    if(memberMode&&adviceHandover)return adjacent?'followup':undefined
+    if(memberMode&&listening){
+      if(adjacent)return 'followup'
+      this.recent.delete(event.sender)
+      return
+    }
     if(memberMode&&adjacent&&currentReply(line))return 'followup'
     if(continuation.test(line)||elaboration.test(line)||(reference.test(line)&&(asks.test(line)||/呢[。！! ]*$/.test(line)))||
       (last.called&&(request.test(line)||asks.test(line)))||(last.flight&&flightDetail.test(line))) return 'followup'
@@ -89,7 +96,6 @@ export class GroupAttention {
     if(this.recent.size>=100) this.recent.delete(this.recent.keys().next().value!)
     const id=(receipt as {id?:unknown}|null)?.id
     const replyId=typeof id==='string'&&id.length<=256?id:undefined
-    this.latest=sender
     this.recent.set(sender,{at,revision,replyId,called:/^(?:你好鸭仔|你?在吗|在不在|你好)[？?！!。，～ ]*$/.test(question),flight:/机票|航班|票价|机场|→|单程|往返/.test(question+answer)})
   }
 }

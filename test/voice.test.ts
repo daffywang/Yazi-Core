@@ -128,3 +128,35 @@ test('a request for advice can override earlier hesitation but never a later ref
   }
   assert.equal(personalReply('可以给建议了','师傅猫',2),undefined)
 })
+
+test('held messages are user data, never fabricated assistant turns, and finishing is distinct from advice',()=>{
+  const history=[{question:'今天练的是刹车点',reply:''},{question:'说错了，是出弯时机',reply:''}]
+  const build=(question:string)=>chatPayload({voice:{listen:true},facts:[],history,question},'qq').messages
+  const turns=build('我说完了')
+  assert.match(turns[0].content,/对方已经讲完/)
+  assert.match(turns[0].content,/最后一次明确更正/)
+  assert.doesNotMatch(turns[0].content,/出弯时机/)
+  assert.match(turns[1].content,/刹车点.*出弯时机/)
+  assert.ok(turns.every(t=>t.role!=='assistant'))
+  assert.match(build('你怎么看？')[0].content,/下一步/)
+})
+
+test('failed delivery cannot activate waiting or turn the other speaker into the listener',()=>{
+  const d=new Directory(':memory:','bot')
+  try{
+    const now=Date.now()
+    d.redeem('dm','a',d.issue('dm',now),now)
+    const author=d.friend(1,'a',false)
+    const plan=author.plan('等我说完再回','one',now)!
+    plan.run()
+    assert.equal(author.listeningSession(now),undefined)
+    plan.sent!()
+    const thread=author.listeningSession(now)!
+    assert.ok(thread.waiting)
+    assert.equal(d.friend(1,'b',false).listeningSession(now),undefined)
+    thread.append('我去了大阪','',0)
+    assert.deepEqual(author.currentVoice(now),{listen:true})
+    assert.deepEqual(thread.read(1),[])
+    assert.equal(author.listeningSession(now+600000),undefined)
+  }finally{d.close()}
+})
