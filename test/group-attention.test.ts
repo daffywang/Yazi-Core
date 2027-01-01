@@ -37,7 +37,7 @@ function fixture(t:TestContext,options:{smart?:boolean,answer?:()=>Promise<strin
     assert.equal(ev.action,'message')
     return hub.receive(ev.msg.rawEventType,ev.msg.raw)
   }
-  return {admin,access,post,smart,prompts,downloads,queries,sent,local,now:()=>now,
+  return {stop:hub.close,admin,access,post,smart,prompts,downloads,queries,sent,local,now:()=>now,
     advance:(delta:number)=>{now+=delta},fail:(v:boolean)=>{fail=v}}
 }
 
@@ -206,7 +206,62 @@ test('a pending answer accepts consecutive questions beyond 15 seconds, even bef
   }
 })
 
-test('a late follow-up still times out from its own receipt and cannot run after that',async t=>{
+test('a slow reply can take longer than 20 seconds without dropping the next two questions',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+  const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，帮我分析 Cloudflare')
+  await started.promise
+  const second=b.post('最大的竞争对手是谁？')
+  const third=b.post('为什么这么说？')
+  b.advance(47000)
+  t.mock.timers.tick(47000)
+  reply.resolve('第一条分析')
+  assert.deepEqual(await Promise.all([first,second,third]),['sent','sent','sent'])
+  assert.match(b.prompts[2],/竞争对手/)
+})
+
+test('each successful send frees a slot while a new question is still being answered',async t=>{
+  const initial=Promise.withResolvers<string>(),middle=Promise.withResolvers<string>()
+  const one=Promise.withResolvers<void>(),two=Promise.withResolvers<void>()
+  let calls=0
+  const b=fixture(t,{answer:async()=>{
+    if(++calls===1){one.resolve();return initial.promise}
+    if(calls===2){two.resolve();return middle.promise}
+    return '后续回答'
+  }})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，分析一下微软')
+  await one.promise
+  const second=b.post('最大的竞争对手是谁？')
+  const third=b.post('为什么这么说？')
+  assert.equal(b.admin.queueStatus(2,b.now())?.count,2)
+  initial.resolve('第一次回答')
+  await two.promise
+  assert.equal(b.admin.queueStatus(2,b.now())?.count,1)
+  assert.equal(await b.post('鸭仔，分析一下微软','alice',{id:'1'}),'duplicate')
+  const fourth=b.post('能再解释一下吗？')
+  assert.equal(b.prompts.length,2)
+  middle.resolve('第二次回答')
+  assert.deepEqual(await Promise.all([first,second,third,fourth]),['sent','sent','sent','sent'])
+  assert.deepEqual(b.sent.map(s=>s.msgId),['1','2','3','5'])
+  assert.match(b.prompts[3],/为什么这么说/)
+})
+
+test('numbered follow-ups keep the same topic before the first reply arrives',async t=>{
+  const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+  const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，帮我分析 Cloudflare')
+  await started.promise
+  const next=b.post('4. 那它最大的竞争对手是谁？')
+  reply.resolve('这里是分析')
+  assert.deepEqual(await Promise.all([first,next]),['sent','sent'])
+  assert.match(b.prompts[1],/Cloudflare/)
+})
+
+test('a queued follow-up expires at its own freshness deadline and cannot run later',async t=>{
   const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
   const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
   b.admin.setGroupSmart('social',b.now())
@@ -215,10 +270,10 @@ test('a late follow-up still times out from its own receipt and cannot run after
   b.advance(45000)
   t.mock.timers.enable({apis:['setTimeout']})
   const second=b.post('最大的竞争对手是谁？')
-  b.advance(20000)
-  t.mock.timers.tick(20000)
+  b.advance(90000)
+  t.mock.timers.tick(90000)
   assert.equal(await second,'ignored')
-  assert.equal(b.admin.recentChecks(2,b.now())[0].reason,'waitTimeout')
+  assert.equal(b.admin.recentChecks(2,b.now())[0].reason,'waitExpired')
   reply.resolve('这里是分析')
   assert.equal(await first,'sent')
   assert.equal(b.prompts.length,1)
@@ -274,4 +329,85 @@ test('a failed middle turn, interleaving member or revoked permission stops the 
     assert.equal(b.prompts.length,2)
     assert.ok(b.admin.recentChecks(2,b.now()).some(r=>r.reason===(change==='speaker'?'switched':'prior')))
   }
+})
+
+test('status counts only live waiters, private traffic is independent and a speaker switch cancels immediately',async t=>{
+  const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+  const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，帮我分析 Cloudflare')
+  await started.promise
+  const at=b.now(),second=b.post('最大的竞争对手是谁？')
+  b.advance(1200)
+  const third=b.post('为什么这么说？')
+  assert.equal(await b.post('测试连接','owner',{author:{user_openid:'owner'},group_openid:undefined},'C2C_MESSAGE_CREATE'),'sent')
+  assert.equal(b.admin.queueStatus(1,b.now()),undefined)
+  assert.deepEqual({...b.admin.queueStatus(2,b.now())},{count:2,at})
+  assert.equal(await b.post('我先回家了','bob'),'ignored')
+  assert.equal(b.admin.queueStatus(2,b.now()),undefined)
+  assert.deepEqual(await Promise.all([second,third]),['ignored','ignored'])
+  assert.equal(b.admin.recentChecks(2,b.now()).filter(r=>r.reason==='switched').length,2)
+  reply.resolve('分析')
+  assert.equal(await first,'sent')
+  assert.equal(b.prompts.length,1)
+})
+
+test('a mode change clears the indicator and suppresses pending questions',async t=>{
+  const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+  const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，帮我分析 Cloudflare')
+  await started.promise
+  const next=b.post('最大的竞争对手是谁？')
+  assert.equal(b.admin.queueStatus(2,b.now())?.count,1)
+  b.smart(false)
+  assert.equal(b.admin.queueStatus(2,b.now()),undefined)
+  b.admin.setGroupSmart('social',b.now())
+  reply.resolve('分析')
+  await first
+  assert.equal(await next,'ignored')
+  assert.equal(b.prompts.length,1)
+})
+
+test('use the original message age including transit time, even when a suspended timer fires late',async t=>{
+  for(const asleep of [false,true]){
+    const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+    const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+    b.admin.setGroupSmart('social',b.now())
+    const first=b.post('鸭仔，帮我分析 Cloudflare')
+    await started.promise
+    b.advance(30000)
+    const timestamp=new Date(b.now()-27000).toISOString()
+    const second=b.post('最大的竞争对手是谁？','alice',{timestamp})
+    b.advance(62000)
+    const third=b.post('为什么这么说？')
+    assert.equal(b.admin.queueStatus(2,b.now())?.count,2)
+    if(asleep)b.advance(1000)
+    reply.resolve('分析')
+    assert.equal(await first,'sent')
+    assert.equal(await second,asleep?'ignored':'sent')
+    assert.equal(await third,asleep?'ignored':'sent')
+    assert.equal(b.prompts.length,asleep?1:3)
+    assert.equal(b.admin.queueStatus(2,b.now()),undefined)
+  }
+})
+
+test('shutdown releases waiting callers and restart discards stale counts without replaying content',async t=>{
+  const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+  const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，帮我分析 Cloudflare')
+  await started.promise
+  const second=b.post('最大的竞争对手是谁？')
+  b.stop()
+  assert.equal(await second,'ignored')
+  assert.equal(b.admin.queueStatus(2,b.now()),undefined)
+  reply.resolve('分析')
+  await first
+  assert.equal(b.sent.length,0)
+  b.admin.queueChanged({rule:b.admin.groupRule(2)!.id,count:1,at:b.now(),expires:b.now()+90000})
+  assert.equal(b.access.queueStatus(2,b.now())?.count,1)
+  const restarted=combined({app:'bot',access:b.access,path:':memory:',model:async()=>assert.fail(),send:async()=>assert.fail()})
+  assert.equal(b.admin.queueStatus(2,b.now()),undefined)
+  restarted.close()
 })

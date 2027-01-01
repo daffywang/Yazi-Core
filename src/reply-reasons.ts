@@ -9,7 +9,8 @@ export const reasons={
   ambient:'没有明确接话线索',cooldown:'距上次主动接话不足一分钟',
   interrupted:'新消息打断可选接话',pass:'本地模型选择不插话',filtered:'可选回复未通过检查',
   local:'本地接话处理失败',expired:'等待超时或接话设置已变更',changed:'配对、记忆或授权已变更',
-  prior:'前一条未成功回复',switched:'等待时群内对话已切换',waitTimeout:'等待上一条回复超过 20 秒',
+  prior:'前一条未成功回复',switched:'等待时群内对话已切换',waitTimeout:'等待上一条回复超过 20 秒（旧版）',
+  waitExpired:'排队追问已超出消息有效期',
   burstFull:'已有两条连续追问排队，请等回复后再问',fallback:'QQ 已接受服务提示，未生成正常答复'
 }
 export type Path=keyof typeof paths

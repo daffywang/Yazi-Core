@@ -1,4 +1,4 @@
-import { currentReply, dialogStop, emotional, humanDirected } from './dialogue.ts'
+import { currentReply, dialogStop, emotional, humanDirected, wantsMore } from './dialogue.ts'
 import type { Event } from './core.ts'
 
 type Reason='name'|'followup'|'quote'
@@ -32,6 +32,17 @@ const elaboration=/^(?:你(?:觉得呢|怎么看|(?:觉得|认为|看好).{0,24}
 const reference=/^(?:那(?!我们|你们|咱们|我俩)|所以|如果|可是|然后|这样|还有|换成|它|这(?:个|家|些|张)|他们的|他的|图中|图里|照片里|刚才你|你刚才)/
 const flightDetail=/^(?:[12]?\d月\d{1,2}[日号]?|20\d\d[-年/]\d{1,2}[-月/]\d{1,2}|[01]?\d\/\d{1,2}|单程|往返|来回|直飞|(?:有|有没有|只看|只查|只要)直飞|最便宜|有更便宜|转机|经济舱|商务舱|头等舱|返程|回程|去程|\d\s*(?:名|个|位)?(?:成人|人)|明天|后天|可以转机)/
 
+const withoutNumber=(text:string)=>text.replace(/^\d{1,2}[.、．]\s*(?!\d)/,'')
+
+// Only ordinary short follow-ups may wait. GroupAttention checks again after
+// delivery so that a failed or interrupted turn cannot open a conversation.
+export function queuedQuestion(text:string){
+  const line=withoutNumber(text)
+  if(addressedByName(line)!==undefined||dialogStop.test(line)||humanDirected.test(line))return false
+  return currentReply(line)||wantsMore(line)||continuation.test(line)||elaboration.test(line)||
+    /^(?:那它|那他|那她|那这|那你|然后呢|再说说)/.test(line)
+}
+
 // One instance per paired group. Only a delivered reply opens a window for its
 // author. Never buffer other people's messages or download unaddressed photos.
 export class GroupAttention {
@@ -58,7 +69,7 @@ export class GroupAttention {
       stamp<Math.floor(last.at/1000)*1000||event.photo||text.length>120) return
     if(raw.msg_elements?.length||/^(记住|忘记|订阅|清空|绑定|本地[：:])/.test(text)) return
     if(raw.message_reference)return memberMode&&last.replyId&&raw.message_reference.message_id===last.replyId?'quote':undefined
-    const line=text.replace(/^\d{1,2}[.、．]\s*(?!\d)/,'')
+    const line=withoutNumber(text)
     if(humanDirected.test(line)||dialogStop.test(line)){
       this.recent.delete(event.sender)
       return

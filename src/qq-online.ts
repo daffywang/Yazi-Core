@@ -22,7 +22,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v2.6'
+const release='鸭仔 v2.7'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -167,6 +167,12 @@ function invite(access:Directory,kind:Kind){
   console.log('绑定 '+code)
 }
 
+function queueLine(access:Directory,id:number){
+  const now=Date.now()
+  const status=access.queueStatus(id,now)
+  return status?'  追问排队中 '+status.count+'/2 · 最早一条已等 '+Math.floor((now-status.at)/1000)+' 秒':undefined
+}
+
 function showGroup(access:Directory,id:number){
   const roster=access.roster()
   for(const c of roster.list()){
@@ -178,7 +184,7 @@ function showGroup(access:Directory,id:number){
   if(!rule?.enabled) return console.log('  仅响应群内 @鸭仔。')
   console.log(rule.enabled===2?'  群成员模式已开启 · 本机 Qwen 判断接话 · 称呼和互动记忆按本群账号保留':
     '  群聊智能接话已开启 · @、喊鸭仔、同一成员 2 分钟内追问')
-  if(rule.enabled===2)console.log('  回复处理中可连续追问两条 · 每条从收到起最多等上一轮 20 秒')
+  if(rule.enabled===2)console.log('  回复时可排两条追问 · 每答完一条就腾出一个位置')
   console.log(rule.observed?'  最近收到普通群消息 '+new Date(rule.observed).toLocaleString():
     '  尚未检测到普通群消息。请群主在手机 QQ 检查鸭仔是否可接收全部群消息。')
 }
@@ -264,10 +270,12 @@ async function main(){
     if(command==='--why'){
       console.log(release,'· 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
       for(const g of access.list()){
+        const line=running&&queueLine(access,g.id)
         const entries=access.recentChecks(g.id,Date.now())
         const last=access.delivery(g.id)
         const pending=last?.state==='pending'&&Date.now()-last.at<86400000
-        console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',entries.length||pending?'':'暂无记录')
+        console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',entries.length||pending||line?'':'暂无记录')
+        if(line)console.log(line)
         if(pending)console.log(' ',new Date(last.at).toLocaleString(),'最近请求尚无发送结果 · 已过',
           Math.max(0,Math.floor((Date.now()-last.at)/1000)),'秒')
         for(const e of entries)console.log(' ',new Date(e.at).toLocaleString(),paths[e.path],'·',reasons[e.reason],'·',e.ms+' ms')
@@ -441,7 +449,11 @@ async function main(){
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
-      if(g.kind==='group') showGroup(access,g.id)
+      if(g.kind==='group'){
+        showGroup(access,g.id)
+        const line=running&&queueLine(access,g.id)
+        if(line)console.log(line)
+      }
       const summary=access.memorySummary(g.id)
       console.log('  自动记忆 · 已保存',summary.total,'条 · 本机长期保存 · 不限条数')
       console.log('  经历 '+summary.events+' · 偏好 '+summary.preferences+' · 话题 '+summary.topics+

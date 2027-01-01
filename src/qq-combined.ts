@@ -7,9 +7,9 @@ import { drawingRequest, type DrawImage } from './draw.ts'
 import { DrawReplies, canDraw, type SendPicture } from './qq-draw.ts'
 import { GroupSocial } from './group-social.ts'
 import type { Path, Reason } from './reply-reasons.ts'
-import { currentReply, wantsMore } from './dialogue.ts'
+import { GroupQueue, messageAgeMs } from './group-queue.ts'
 import { sensitive } from './sensitive.ts'
-import { GroupAttention, addressedByName } from './group-attention.ts'
+import { GroupAttention, queuedQuestion } from './group-attention.ts'
 import { evaluate, type forecast } from './watch.ts'
 import { downloadQQImage, PhotoError, type ImageBytes } from './qq-image.ts'
 import { Core, type Model } from './core.ts'
@@ -51,17 +51,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
   let closed=false
   // Directory permits one paired room. A new grant always gets a new revision.
   let social:GroupSocial|undefined
-  let arrival=0
-  // Only the current speaker may queue two short, consecutive questions.
-  // Keep receipt IDs for deduplication, never a buffer of raw group chat.
-  type Batch={sender:string,grant:number,rule:number,at:number,stamp:number,seq:number,
-    ids:Set<string>,done:Promise<boolean>}
-  let pending:Batch|undefined
-  function settle(ticket:PromiseWithResolvers<boolean>|undefined,ok:boolean){
-    if(!ticket)return
-    ticket.resolve(ok)
-    if(pending?.done===ticket.promise)pending=undefined
-  }
+  const queue=new GroupQueue(status=>access?.queueChanged(status))
   // Two independent, stateless cloud calls may overlap. Hand a released
   // slot directly to its next waiter. Local Ollama remains single-file.
   const waiters:Array<()=>void>=[]
@@ -127,6 +117,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
     },
     close(){
       closed=true
+      queue.cancel()
       art.close()
       social=undefined
       for(const [id,peer] of peers) drop(id,peer)
@@ -154,9 +145,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const trace=(why:Reason)=>{
         if(grant&&!closed)try{access?.trace(grant.id,now,pathTaken,why,performance.now()-started)}catch{}
       }
-      let queued:PromiseWithResolvers<boolean>|undefined
-      const skip=(why:Reason)=>{settle(queued,false);trace(why);return 'ignored' as const}
-      if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>90000)return skip('stale')
+      const skip=(why:Reason)=>{trace(why);return 'ignored' as const}
+      if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>messageAgeMs)return skip('stale')
       if(!grant){
         if(group&&eventType!=='GROUP_AT_MESSAGE_CREATE'&&
           !(Array.isArray(data.mentions)&&data.mentions.some((m:any)=>m?.is_you===true))) return 'ignored'
@@ -172,209 +162,204 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(!rule.observed||now-rule.observed>10000) access?.observedGroup(grant.id,now)
       }
       const member=rule?.enabled===2
-      const before=pending
-      if(group&&before?.grant===grant.id&&before.ids.has(event.id)){
+      if(group&&queue.duplicate(grant.id,event.id)){
         trace('duplicate')
         return 'duplicate'
       }
-      const seqAtReceipt=group?++arrival:0
+      const turn=group&&member?{id:event.id,grant:grant.id,rule:rule.id,sender:group.sender,at:now,stamp}:undefined
       let waited=0
+      let queued=false
       let conversationStamp=stamp
-      // A live pending reply keeps the conversation open. Check ordering and
-      // clock rollback here, then start each new question's own wait below.
-      if(group&&!group.mentioned&&member&&before&&before.grant===grant.id&&before.rule===rule.id&&
-        before.sender===group.sender&&before.seq+1===seqAtReceipt&&now>=before.at&&stamp>=before.stamp&&text.length<=120&&
-        !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
-        !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&
-        addressedByName(text)===undefined&&(currentReply(text)||wantsMore(text)||/^(?:那它|那他|那她|那这|那你|然后呢|再说说)/.test(text))){
-        pathTaken='followup'
-        before.seq=seqAtReceipt
-        if(before.ids.size>=3)return skip('burstFull')
-        const version=directory.policy(now)?.version
-        const previous=before.done
-        queued=Promise.withResolvers<boolean>()
-        before.done=queued.promise
-        before.ids.add(event.id)
-        before.stamp=stamp
-        const wait=Promise.withResolvers<'timeout'>()
-        const timer=setTimeout(()=>wait.resolve('timeout'),20000)
-        const delivered=await Promise.race([previous,wait.promise])
-        clearTimeout(timer)
-        waited=Math.round(performance.now()-started)
-        if(delivered==='timeout')return skip('waitTimeout')
-        if(closed||!delivered)return skip('prior')
-        if(arrival!==before.seq)return skip('switched')
-        if(directory.lookup(kind,id)?.id!==grant.id||directory.groupRule(grant.id)?.id!==rule.id||
-          version!==directory.policy(clock())?.version)return skip('changed')
-        conversationStamp=clock()
-      }
-      let peer=peers.get(grant.id)
-      const attention=peer?.attention??new GroupAttention()
-      const reason=group&&!group.mentioned&&rule?attention.select(group,data,clock(),conversationStamp,rule.id,member):undefined
-      if(reason)pathTaken=reason
-      const follow=reason==='followup'||reason==='quote'
-      if(group){
-        if(rule?.enabled!==2) social=undefined
-        else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
-      }
-      const direct=group?.mentioned||reason==='name'
-      const archive=archiveCommand.test(clean(event.text))
-      const drawing=access&&!archive?drawingRequest(event.text,!!event.photo):undefined
-      const artFollow=group&&!direct&&drawing&&'repeat' in drawing&&drawing.repeat&&
-        art.hasContext(grant.id,event.sender,access!.policy(now)?.version??-1,rule?.id)
-      if(drawing)pathTaken='art'
-      if(group&&drawing&&!direct&&!artFollow) return skip('guard')
-      if(!event.photo&&/^(?:清空上下文|确认清空自动记忆|暂停自动记忆|忘记自动记忆|更正自动记忆|忘掉刚才那件事|先别接我的话)/.test(event.text.trim())&&(dm||direct))
-        art.forget(grant.id,event.sender)
-      const friend=access?.friend(grant.id,event.sender,!!group)
-      const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
-        (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
-      // Link codes and commands never enter a model, search, image or social prompt.
-      if(linkToken.test(text)&&!(plain&&group&&direct&&/^确认关联\s+L-[a-f0-9]{16}$/i.test(clean(event.text)))) return 'ignored'
-      if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return skip('guard')
-      let revision=friend?.revision()
-      let verified=friend?.verifiedRole()
-      let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
-      const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
-        !!direct,follow,friend?.name(),plan,explain):
-        group&&plan&&(direct||follow&&plan.kind!=='manage')?
-          {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
-      if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn&&!artFollow))
-        return skip(note??(data.mentions?.length||data.message_reference||text.includes('@')?'other':
-          event.photo||data.msg_elements?.length?'guard':'ambient'))
-      const selected=()=>!(reason||localTurn||artFollow)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
-        (!localTurn||clock()-stamp<=30000))
-      if(!peer){
-        const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
-          localContext:access?(sender,q)=>access.friend(grant.id,sender,kind==='group').hints(q):undefined})
-        peer={core,attention,active:0,removed:false}
-        peers.set(grant.id,peer)
-      }
-      // Snapshot permission at receipt. A queued message cannot inherit a later grant.
-      const policy=!localTurn&&access&&(gpt||drawing)?access.policy(now):undefined
-      const media=drawing&&access?()=>{
-        attention.forget(event.sender)
-        peer!.core.clearContext(event.sender,id)
-        return art.reply({access,grant:grant.id,event,stamp,request:drawing,revision:rule?.id,policy,
-          target:Object.freeze({scope:dm?'c2c':'group',targetId:id,msgId:event.id}),
-          quoted:!!(data.message_reference||data.msg_elements?.length||data.mentions?.length&&
-            (!Array.isArray(data.mentions)||data.mentions.some((m:any)=>m?.is_you!==true))),
-          allowed:()=>!closed&&selected()&&verified===friend?.verifiedRole()&&directory.lookup(kind,id)?.id===grant.id&&
-            (!group||directory.groupRule(grant.id)?.id===rule?.id)})
-      }:undefined
-      let forwarded=false
-      const reserve=(service:'gpt'|'search',step?:'summary')=>{
-        if(!policy||closed||!selected()||verified!==friend?.verifiedRole()||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
-          return '消息已过期或授权已变更，未调用 GPT。'
-        const message=step?'summary:'+grant.id+':'+event.id:dm?event.id:'group:'+grant.id+':'+event.id
-        if(!directory.reserveGPT(grant.id,policy.version,message,clock(),service))
-          return '已达到使用上限或消息重复，未再次调用'+(service==='gpt'?' GPT。':'搜索。')
-        forwarded=true
-      }
-      const cloud:Cloud|undefined=policy&&gpt&&(dm?policy.id:policy.groupId)===grant.id&&
-        stamp>=Math.floor(policy.since/1000)*1000?{
-          drawing:!!generate&&!!deliver&&canDraw(policy,!!group,grant.id),
-          version:policy.version,mode:policy.mode,unlimited:!!policy.unlimited,vision:!!policy.vision,
-          lookup:policy.search&&lookup?async input=>{
-            const notice=reserve('search')
-            return notice?{text:notice}:lookup(input,()=>!closed&&selected()&&clock()-stamp<=90000&&
-              directory.policy(clock())?.version===policy.version&&directory.lookup(kind,id)?.id===grant.id)
-          }:undefined,
-          ask:async(question,photo,step)=>{
-            let image:ImageBytes|undefined
-            if(photo!==undefined){
-              if(!policy.vision||closed||!selected()||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version||
-                directory.lookup(kind,id)?.id!==grant.id) return {notice:'消息已过期或授权已变更，未读取图片。'}
-              try{image=await fetchImage(photo)}catch(error){
-                return {notice:error instanceof PhotoError?error.message:'QQ 图片下载失败，请重新发送图片。'}
-              }
-            }
-            return withGPT(async()=>{
-              const notice=reserve('gpt',step)
-              if(notice) return {notice}
-              const prompt=verified?'当前发言者的已核对角色是'+verified+'。不要虚构以前的对话或引语。\n'+question:question
-              return {answer:await measure('gpt',()=>gpt(prompt,image))}
-            })
-          }
-        }:undefined
-      let ack:number|undefined
-      const command=dm&&access?(line:string)=>{
-        if(closed||directory.lookup(kind,id)?.id!==grant.id) return '配对已变更。'
-        // Read after any earlier DM interaction queued on this peer.
-        if(plain){
-          revision=friend!.revision()
-          verified=friend!.verifiedRole()
-          plan=friend!.plan(line,event.id,now)
-        }
-        if(plan&&plan.kind!=='unresolved'){
-          if(plan.kind==='manage'||plan.kind==='intro') peer!.core.clearContext(event.sender,id)
-          return plan.run()
-        }
-        const canStart=!!cloud?.lookup&&access.policy(clock())?.version===policy?.version
-        const action=access.personal.command(grant.id,line,event.id,clock(),canStart)
-        ack=action?.ack
-        return action?.answer??plan?.run()
-      }:undefined
-      const reply=async (answer:string)=>{
-        if(closed||!selected()||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id){
-          explain('expired')
-          throw Error('expired reply')
-        }
-        if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole())){
-          explain('changed')
-          throw Error('GPT permission changed')
-        }
-        if(localTurn) seq=access?.receiving(grant.id,clock())??0
-        if(localTurn?.control&&plan&&(plan.kind==='manage'||plan.kind==='intro')) peer!.core.clearContext(event.sender,id)
-        const observe=plain&&(!plan&&!localTurn?.control||plan?.kind==='persona')&&!/超时|不可用|稍后|已过期|授权已|未发往|没能生成|请求较多|未获准|使用上限/.test(answer)
-        if((observe&&group&&friend?.revision()!==revision)||(plan?.valid&&!plan.valid())){
-          explain('changed')
-          throw Error('memory changed')
-        }
-        const receipt=await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
-        if(/^(?:请求较多|前一条还在处理|这次没能生成|本地服务暂时不可用|消息已过期|已达到使用上限|GPT 暂时不可用|网页服务暂时限流|这次网页搜索没有成功|这次没有识别成功)/.test(answer))
-          explain('fallback')
-        if(!closed) try{
-          if(plan?.sent) plan.sent()
-          else friend?.endStory()
-        }catch{}
-        if(observe&&!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id){
-          // A note write failure cannot turn a successful QQ delivery into a retry.
-          try{friend!.observe(event.text,event.id,now,revision!)}catch{console.warn('本机自动记忆未能保存。')}
-        }
-        if(group&&rule?.enabled&&!closed&&selected()){
-          const addressedLocal=member&&localTurn?.control&&plan&&plan.kind!=='manage'&&
-            (direct||follow||plan.kind==='persona'||plan.kind==='intro')
-          if((!localTurn||addressedLocal)&&note!=='fallback'){
-            attention.answered(group.sender,clock(),rule.id,group.text,answer,receipt)
-            if(!localTurn&&social?.revision===rule.id)social.answered(group,answer,clock())
-          }else attention.forget(group.sender)
-          localTurn?.sent?.(answer,clock())
-        }
-        if(ack&&!closed&&dm&&access) access.personal.markRead(grant.id,ack)
-      }
-      let seq=0
-      if(!localTurn) try{seq=access?.receiving(grant.id,now)??0}catch{}
-      let state:Delivery='failed'
-      const barrier=queued??(member&&group&&(direct||follow)&&!drawing&&!localTurn&&!event.photo&&!archive?
-        Promise.withResolvers<boolean>():undefined)
-      if(!queued&&barrier&&rule)pending={sender:event.sender,grant:grant.id,rule:rule.id,
-        seq:seqAtReceipt,at:now,stamp,ids:new Set([event.id]),done:barrier.promise}
-      const timing={total:0,queue:waited,local:0,gpt:0}
-      peer.active++
+      let success=false
       try{
-        const result=await timings.run(timing,async()=>dm?peer!.core.direct(dm,reply,cloud,command,media):
-          peer!.core.handle(group!,reply,cloud,reason||localTurn||artFollow?selected:undefined,localTurn,media,explain))
-        if(Object.hasOwn(deliveryLabels,result)) state=result as Delivery
-        if(result==='ignored'&&!note)explain(localTurn?'ambient':'guard')
-        return result
+        if(turn&&group&&!group.mentioned&&queue.continues(turn)&&text.length<=120&&
+          !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
+          !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&queuedQuestion(text)){
+          pathTaken='followup'
+          const version=directory.policy(now)?.version
+          const result=await queue.wait(turn)
+          if(result!=='ready')return skip(result)
+          if(closed||!queue.current(turn))return skip('switched')
+          queued=true
+          waited=Math.round(performance.now()-started)
+          conversationStamp=clock()
+          // Recheck the timestamp even if a sleeping Mac has not run its timers.
+          if(conversationStamp<now||conversationStamp-Math.min(stamp,now)>=messageAgeMs){
+            return skip('waitExpired')
+          }
+          if(directory.lookup(kind,id)?.id!==grant.id||directory.groupRule(grant.id)?.id!==turn.rule||
+            version!==directory.policy(conversationStamp)?.version){
+            return skip('changed')
+          }
+        }else if(group)queue.cancel()
+        let peer=peers.get(grant.id)
+        const attention=peer?.attention??new GroupAttention()
+        const reason=group&&!group.mentioned&&rule?attention.select(group,data,clock(),conversationStamp,rule.id,member):undefined
+        if(queued&&reason!=='followup')return skip('guard')
+        if(reason)pathTaken=reason
+        const follow=reason==='followup'||reason==='quote'
+        if(group){
+          if(rule?.enabled!==2) social=undefined
+          else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
+        }
+        const direct=group?.mentioned||reason==='name'
+        const archive=archiveCommand.test(clean(event.text))
+        const drawing=access&&!archive?drawingRequest(event.text,!!event.photo):undefined
+        const artFollow=group&&!direct&&drawing&&'repeat' in drawing&&drawing.repeat&&
+          art.hasContext(grant.id,event.sender,access!.policy(now)?.version??-1,rule?.id)
+        if(drawing)pathTaken='art'
+        if(group&&drawing&&!direct&&!artFollow) return skip('guard')
+        if(!event.photo&&/^(?:清空上下文|确认清空自动记忆|暂停自动记忆|忘记自动记忆|更正自动记忆|忘掉刚才那件事|先别接我的话)/.test(event.text.trim())&&(dm||direct))
+          art.forget(grant.id,event.sender)
+        const friend=access?.friend(grant.id,event.sender,!!group)
+        const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
+          (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
+        // Link codes and commands never enter a model, search, image or social prompt.
+        if(linkToken.test(text)&&!(plain&&group&&direct&&/^确认关联\s+L-[a-f0-9]{16}$/i.test(clean(event.text)))) return 'ignored'
+        if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return skip('guard')
+        let revision=friend?.revision()
+        let verified=friend?.verifiedRole()
+        let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
+        const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
+          !!direct,follow,friend?.name(),plan,explain):
+          group&&plan&&(direct||follow&&plan.kind!=='manage')?
+            {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
+        if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn&&!artFollow))
+          return skip(note??(data.mentions?.length||data.message_reference||text.includes('@')?'other':
+            event.photo||data.msg_elements?.length?'guard':'ambient'))
+        const selected=()=>!(reason||localTurn||artFollow)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
+          (!localTurn||clock()-stamp<=30000))
+        if(!peer){
+          const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
+            localContext:access?(sender,q)=>access.friend(grant.id,sender,kind==='group').hints(q):undefined})
+          peer={core,attention,active:0,removed:false}
+          peers.set(grant.id,peer)
+        }
+        // Snapshot permission at receipt. A queued message cannot inherit a later grant.
+        const policy=!localTurn&&access&&(gpt||drawing)?access.policy(now):undefined
+        const media=drawing&&access?()=>{
+          attention.forget(event.sender)
+          peer!.core.clearContext(event.sender,id)
+          return art.reply({access,grant:grant.id,event,stamp,request:drawing,revision:rule?.id,policy,
+            target:Object.freeze({scope:dm?'c2c':'group',targetId:id,msgId:event.id}),
+            quoted:!!(data.message_reference||data.msg_elements?.length||data.mentions?.length&&
+              (!Array.isArray(data.mentions)||data.mentions.some((m:any)=>m?.is_you!==true))),
+            allowed:()=>!closed&&selected()&&verified===friend?.verifiedRole()&&directory.lookup(kind,id)?.id===grant.id&&
+              (!group||directory.groupRule(grant.id)?.id===rule?.id)})
+        }:undefined
+        let forwarded=false
+        const reserve=(service:'gpt'|'search',step?:'summary')=>{
+          if(!policy||closed||!selected()||verified!==friend?.verifiedRole()||clock()-stamp>messageAgeMs||directory.policy(clock())?.version!==policy.version)
+            return '消息已过期或授权已变更，未调用 GPT。'
+          const message=step?'summary:'+grant.id+':'+event.id:dm?event.id:'group:'+grant.id+':'+event.id
+          if(!directory.reserveGPT(grant.id,policy.version,message,clock(),service))
+            return '已达到使用上限或消息重复，未再次调用'+(service==='gpt'?' GPT。':'搜索。')
+          forwarded=true
+        }
+        const cloud:Cloud|undefined=policy&&gpt&&(dm?policy.id:policy.groupId)===grant.id&&
+          stamp>=Math.floor(policy.since/1000)*1000?{
+            drawing:!!generate&&!!deliver&&canDraw(policy,!!group,grant.id),
+            version:policy.version,mode:policy.mode,unlimited:!!policy.unlimited,vision:!!policy.vision,
+            lookup:policy.search&&lookup?async input=>{
+              const notice=reserve('search')
+              return notice?{text:notice}:lookup(input,()=>!closed&&selected()&&clock()-stamp<=messageAgeMs&&
+                directory.policy(clock())?.version===policy.version&&directory.lookup(kind,id)?.id===grant.id)
+            }:undefined,
+            ask:async(question,photo,step)=>{
+              let image:ImageBytes|undefined
+              if(photo!==undefined){
+                if(!policy.vision||closed||!selected()||clock()-stamp>messageAgeMs||directory.policy(clock())?.version!==policy.version||
+                  directory.lookup(kind,id)?.id!==grant.id) return {notice:'消息已过期或授权已变更，未读取图片。'}
+                try{image=await fetchImage(photo)}catch(error){
+                  return {notice:error instanceof PhotoError?error.message:'QQ 图片下载失败，请重新发送图片。'}
+                }
+              }
+              return withGPT(async()=>{
+                const notice=reserve('gpt',step)
+                if(notice) return {notice}
+                const prompt=verified?'当前发言者的已核对角色是'+verified+'。不要虚构以前的对话或引语。\n'+question:question
+                return {answer:await measure('gpt',()=>gpt(prompt,image))}
+              })
+            }
+          }:undefined
+        let ack:number|undefined
+        const command=dm&&access?(line:string)=>{
+          if(closed||directory.lookup(kind,id)?.id!==grant.id) return '配对已变更。'
+          // Read after any earlier DM interaction queued on this peer.
+          if(plain){
+            revision=friend!.revision()
+            verified=friend!.verifiedRole()
+            plan=friend!.plan(line,event.id,now)
+          }
+          if(plan&&plan.kind!=='unresolved'){
+            if(plan.kind==='manage'||plan.kind==='intro') peer!.core.clearContext(event.sender,id)
+            return plan.run()
+          }
+          const canStart=!!cloud?.lookup&&access.policy(clock())?.version===policy?.version
+          const action=access.personal.command(grant.id,line,event.id,clock(),canStart)
+          ack=action?.ack
+          return action?.answer??plan?.run()
+        }:undefined
+        const reply=async (answer:string)=>{
+          if(closed||!selected()||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id){
+            explain('expired')
+            throw Error('expired reply')
+          }
+          if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole())){
+            explain('changed')
+            throw Error('GPT permission changed')
+          }
+          if(localTurn) seq=access?.receiving(grant.id,clock())??0
+          if(localTurn?.control&&plan&&(plan.kind==='manage'||plan.kind==='intro')) peer!.core.clearContext(event.sender,id)
+          const observe=plain&&(!plan&&!localTurn?.control||plan?.kind==='persona')&&!/超时|不可用|稍后|已过期|授权已|未发往|没能生成|请求较多|未获准|使用上限/.test(answer)
+          if((observe&&group&&friend?.revision()!==revision)||(plan?.valid&&!plan.valid())){
+            explain('changed')
+            throw Error('memory changed')
+          }
+          const receipt=await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
+          if(/^(?:请求较多|前一条还在处理|这次没能生成|本地服务暂时不可用|消息已过期|已达到使用上限|GPT 暂时不可用|网页服务暂时限流|这次网页搜索没有成功|这次没有识别成功)/.test(answer))
+            explain('fallback')
+          if(!closed) try{
+            if(plan?.sent) plan.sent()
+            else friend?.endStory()
+          }catch{}
+          if(observe&&!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id){
+            // A note write failure cannot turn a successful QQ delivery into a retry.
+            try{friend!.observe(event.text,event.id,now,revision!)}catch{console.warn('本机自动记忆未能保存。')}
+          }
+          if(group&&rule?.enabled&&!closed&&selected()){
+            const addressedLocal=member&&localTurn?.control&&plan&&plan.kind!=='manage'&&
+              (direct||follow||plan.kind==='persona'||plan.kind==='intro')
+            if((!localTurn||addressedLocal)&&note!=='fallback'){
+              attention.answered(group.sender,clock(),rule.id,group.text,answer,receipt)
+              if(!localTurn&&social?.revision===rule.id)social.answered(group,answer,clock())
+            }else attention.forget(group.sender)
+            localTurn?.sent?.(answer,clock())
+          }
+          if(ack&&!closed&&dm&&access) access.personal.markRead(grant.id,ack)
+        }
+        let seq=0
+        if(!localTurn) try{seq=access?.receiving(grant.id,now)??0}catch{}
+        let state:Delivery='failed'
+        if(turn&&!queued&&(direct||follow)&&!drawing&&!localTurn&&!event.photo&&!archive)queue.begin(turn)
+        const timing={total:0,queue:waited,local:0,gpt:0}
+        peer.active++
+        try{
+          const result=await timings.run(timing,async()=>dm?peer!.core.direct(dm,reply,cloud,command,media):
+            peer!.core.handle(group!,reply,cloud,reason||localTurn||artFollow?selected:undefined,localTurn,media,explain))
+          if(Object.hasOwn(deliveryLabels,result)) state=result as Delivery
+          if(result==='ignored'&&!note)explain(localTurn?'ambient':'guard')
+          return result
+        }finally{
+          success=state==='sent'&&note!=='fallback'
+          trace(state==='unknown'&&note==='fallback'?'unknown':note??state)
+          timing.total=Math.round(performance.now()-started)
+          if(seq&&!closed) try{access?.delivered(grant.id,seq,state,timing,clock())}catch{}
+          peer.active--
+          if(peer.removed&&!peer.active) peer.core.close()
+        }
       }finally{
-        settle(barrier,state==='sent'&&note!=='fallback')
-        trace(state==='unknown'&&note==='fallback'?'unknown':note??state)
-        timing.total=Math.round(performance.now()-started)
-        if(seq&&!closed) try{access?.delivered(grant.id,seq,state,timing,clock())}catch{}
-        peer.active--
-        if(peer.removed&&!peer.active) peer.core.close()
+        if(turn)queue.finish(turn,success)
       }
     }
   }

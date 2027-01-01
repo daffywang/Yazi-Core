@@ -1,3 +1,4 @@
+import type { QueueStatus } from './group-queue.ts'
 import { paths, reasons, type Path, type Reason } from './reply-reasons.ts'
 import { MemoryCloud } from './cloud-memory.ts'
 import type { Timing } from './reply-timing.ts'
@@ -47,6 +48,10 @@ export class Directory {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         grant_id INTEGER NOT NULL UNIQUE REFERENCES grants(id) ON DELETE CASCADE,
         enabled INTEGER NOT NULL, since INTEGER NOT NULL, observed INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS followup_status (
+        rule INTEGER PRIMARY KEY REFERENCES group_rules(id) ON DELETE CASCADE,
+        count INTEGER NOT NULL, at INTEGER NOT NULL, expires INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS group_labels (
         grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
@@ -107,6 +112,22 @@ export class Directory {
   lookup(kind:Kind,peer:string){
     return this.db.prepare('SELECT id,kind,created FROM grants WHERE app=? AND kind=? AND peer=?')
       .get(this.app,kind,hash(this.app,kind,peer)) as Grant|undefined
+  }
+  // Live aggregate only. No message, account or reply IDs survive a restart.
+  queueChanged(status?:QueueStatus){
+    if(!status){
+      this.db.prepare(`DELETE FROM followup_status WHERE rule IN
+        (SELECT r.id FROM group_rules r JOIN grants g ON g.id=r.grant_id WHERE g.app=?)`).run(this.app)
+      return
+    }
+    this.db.prepare(`INSERT OR REPLACE INTO followup_status(rule,count,at,expires)
+      SELECT r.id,?,?,? FROM group_rules r JOIN grants g ON g.id=r.grant_id
+      WHERE g.app=? AND r.id=? AND r.enabled=2`).run(status.count,status.at,status.expires,this.app,status.rule)
+  }
+  queueStatus(grant:number,now:number){
+    return this.db.prepare(`SELECT q.count,q.at FROM followup_status q JOIN group_rules r ON q.rule=r.id
+      JOIN grants g ON r.grant_id=g.id WHERE g.app=? AND g.id=? AND q.at<=? AND q.expires>?`)
+      .get(this.app,grant,now,now) as {count:number,at:number}|undefined
   }
   // A sequence number prevents a slow older reply from overwriting the latest status.
   trace(id:number,at:number,path:Path,reason:Reason,ms:number){
