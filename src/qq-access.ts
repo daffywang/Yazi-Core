@@ -1,4 +1,5 @@
-import type { Role } from './group-social.ts'
+import type { Role } from './friend-signals.ts'
+import { Friend, initFriends, roster } from './friend-memory.ts'
 import { Personal } from './personal.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
@@ -13,7 +14,7 @@ export type Delivery=keyof typeof deliveryLabels
 type Grant={id:number,kind:Kind,created:number}
 const hash=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
-// No credentials or transcripts. Personal stores only explicitly requested records.
+// Local records are grant-scoped. No bot credentials or full chat transcripts.
 export class Directory {
   readonly personal:Personal
   private db:DatabaseSync
@@ -72,6 +73,7 @@ export class Directory {
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN unlimited INTEGER NOT NULL DEFAULT 0')
     if(!columns.includes('vision'))
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN vision INTEGER NOT NULL DEFAULT 0')
+    initFriends(this.db)
     this.personal=new Personal(this.db,this.app)
     this.db.exec('COMMIT')
   }
@@ -115,25 +117,25 @@ export class Directory {
   }
   // Bind only the authenticated event author within this paired room. No
   // nickname matching, cross-window joins, or delegation of permissions.
+  friend(id:number,sender:string,group:boolean){
+    if(!this.db.prepare('SELECT 1 FROM grants WHERE id=? AND app=? AND kind=?').get(id,this.app,group?'group':'dm')) throw Error('grant')
+    const member=hash(this.app,group?'group-label':'dm-label',String(id),sender)
+    return new Friend(this.db,id,member,group)
+  }
+  roster(){
+    const group=this.list().find(g=>g.kind==='group')
+    if(!group) throw Error('no paired group')
+    return roster(this.db,group.id)
+  }
   groupLabels(id:number,revision:number,sender:string){
-    const member=hash(this.app,'group-label',String(id),sender)
+    const friend=this.friend(id,sender,true)
     const permitted=()=>{const r=this.groupRule(id);return r?.id===revision&&r.enabled===2}
     return {
-      read:()=>{
-        if(!permitted()) return
-        return this.db.prepare('SELECT role FROM group_labels WHERE grant_id=? AND member=?').get(id,member)?.role as Role|undefined
-      },
+      read:()=>permitted()?friend.name():undefined,
       change:(role?:Role)=>{
-        this.db.exec('BEGIN IMMEDIATE')
-        try{
-          if(!permitted()) return false
-          if(role) this.db.prepare('INSERT OR REPLACE INTO group_labels VALUES(?,?,?)').run(id,member,role)
-          else this.db.prepare('DELETE FROM group_labels WHERE grant_id=? AND member=?').run(id,member)
-          this.db.exec('COMMIT')
-          return true
-        }finally{
-          if(this.db.isTransaction) this.db.exec('ROLLBACK')
-        }
+        if(!permitted()||this.roster().list().length) return false
+        friend.rename(role)
+        return true
       }
     }
   }

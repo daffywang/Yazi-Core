@@ -127,13 +127,22 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(rule?.enabled!==2) social=undefined
         else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
       }
+      const friend=access?.friend(grant.id,event.sender,!!group)
+      const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
+        (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
+      let revision=friend?.revision()
+      let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
+      const direct=group?.mentioned||reason==='name'
       const localTurn=group&&social&&rule?social.offer(group,data,now,stamp,
-        group.mentioned||reason==='name',reason==='followup',directory.groupLabels(grant.id,rule.id,group.sender)):undefined
+        !!direct,reason==='followup',friend?.name(),plan):
+        group&&plan&&(direct||reason==='followup'&&plan.kind!=='manage')?
+          {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
       if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn)) return 'ignored'
       const selected=()=>!(reason||localTurn)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
         (!localTurn||clock()-stamp<=30000))
       if(!peer){
-        const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run})
+        const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
+          localContext:access?(sender,q)=>access.friend(grant.id,sender,kind==='group').hints(q):undefined})
         peer={core,attention,active:0,removed:false}
         peers.set(grant.id,peer)
       }
@@ -177,10 +186,19 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       let ack:number|undefined
       const command=dm&&access?(line:string)=>{
         if(closed||directory.lookup(kind,id)?.id!==grant.id) return '配对已变更。'
+        // Read after any earlier DM interaction queued on this peer.
+        if(plain){
+          revision=friend!.revision()
+          plan=friend!.plan(line,event.id,now)
+        }
+        if(plan&&plan.kind!=='unresolved'){
+          if(plan.kind==='manage'||plan.kind==='intro') peer!.core.clearContext(event.sender,id)
+          return plan.run()
+        }
         const canStart=!!cloud?.lookup&&access.policy(clock())?.version===policy?.version
         const action=access.personal.command(grant.id,line,event.id,clock(),canStart)
         ack=action?.ack
-        return action?.answer
+        return action?.answer??plan?.run()
       }:undefined
       const reply=async (answer:string)=>{
         if(closed||!selected()||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id)
@@ -188,7 +206,14 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(forwarded&&directory.policy(clock())?.version!==policy?.version)
           throw Error('GPT permission changed')
         if(localTurn) seq=access?.receiving(grant.id,clock())??0
+        if(localTurn?.control&&plan&&(plan.kind==='manage'||plan.kind==='intro')) peer!.core.clearContext(event.sender,id)
+        const observe=plain&&(!plan&&!localTurn?.control||plan?.kind==='persona')&&!/超时|不可用|稍后|已过期|授权已|未发往|没能生成|请求较多|未获准|使用上限/.test(answer)
+        if(observe&&group&&friend?.revision()!==revision) throw Error('friend context changed')
         await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
+        if(observe&&!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id){
+          // A note write failure cannot turn a successful QQ delivery into a retry.
+          try{friend!.observe(event.text,event.id,now,revision!)}catch{console.warn('本机自动记忆未能保存。')}
+        }
         if(group&&rule?.enabled&&!closed&&selected()){
           if(localTurn){
             attention.forget(group.sender)

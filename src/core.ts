@@ -1,4 +1,5 @@
-import { labelRequest, type LocalTurn, type SocialCue } from './group-social.ts'
+import { labelRequest } from './friend-signals.ts'
+import type { LocalTurn, SocialCue } from './group-social.ts'
 import { agreementReply, agreementTopic } from './group-agreements.ts'
 import { commandText } from './personal.ts'
 import type { Photo } from './qq-image.ts'
@@ -9,11 +10,11 @@ import { InvalidReply } from './ollama.ts'
 import { GPTRouter, type Cloud } from './gpt-route.ts'
 
 type Turn={question:string,reply:string}
-export type ModelInput={question:string,facts:string[],history?:Turn[],social?:SocialCue}
+export type ModelInput={question:string,facts:string[],friend?:string[],history?:Turn[],social?:SocialCue}
 export type Model=(input:ModelInput)=>Promise<string>
 export type Event=DirectEvent & {group:string,mentioned:boolean}
 export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
-type Options={grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
+type Options={localContext?:(sender:string,query:string)=>string[],grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type LocalCommand=(text:string)=>string|undefined
 type Reply=(text:string)=>Promise<void>
 const key=(...ids:string[])=>createHash('sha256').update(JSON.stringify(ids)).digest('hex')
@@ -46,6 +47,12 @@ export class Core {
     `)
   }
   close(){this.db.close()}
+
+  clearContext(sender:string,conversation:string){
+    const scope=this.cfg.peer!==undefined?'c2c':'group'
+    this.routers.delete(key(key('qq',scope,this.cfg.role,this.cfg.bot,conversation),sender))
+    if(scope==='c2c') this.turns=[]
+  }
 
   private limit(room:string,user:string){
     const minute=Math.floor(Date.now()/60000)
@@ -86,13 +93,17 @@ export class Core {
       this.db.prepare('UPDATE events SET state=? WHERE id=?').run(state,id)
       return state
     }
+    const model:Model=input=>{
+      const friend=this.cfg.localContext?.(e.sender,input.question)
+      return this.cfg.model(friend?.length?{...input,friend}:input)
+    }
     const ping=scope==='c2c'&&!e.photo&&e.text.trim()==='测试连接'
     if(localTurn){
       if((this.pending&&!localTurn.control)||scope!=='group'||!stillAddressed) return finish('ignored')
       let line:string|undefined
       try{
         if(!stillAddressed()) return finish('ignored')
-        line=await localTurn.answer(stillAddressed,this.cfg.model,()=>this.agreement(room,e.text))
+        line=await localTurn.answer(stillAddressed,model,()=>this.agreement(room,e.text))
         if(!line||!stillAddressed()) return finish('ignored')
       }catch{return finish('ignored')}
       try{await send(line)}catch{return finish('unknown')}
@@ -117,7 +128,7 @@ export class Core {
         clearTimeout(timer)
         if(expired) return waiting.promise
         if(stillAddressed&&!stillAddressed()) return '群聊接话设置已变更。'
-        return this.answer(e.text.trim(),room,user,now,cloud,e.photo,command)
+        return this.answer(e.text.trim(),room,user,now,model,cloud,e.photo,command)
       })
       this.tail=job.then(()=>{},()=>{})
       try{answer=await Promise.race([job,waiting.promise])}catch(error){
@@ -135,7 +146,7 @@ export class Core {
     return agreementReply(topic,this.db.prepare('SELECT id,body FROM facts WHERE room=? ORDER BY id DESC LIMIT 10').all(room))
   }
 
-  private async answer(text:string,room:string,user:string,now:number,cloud?:Cloud,photo?:Photo,command?:LocalCommand){
+  private async answer(text:string,room:string,user:string,now:number,model:Model,cloud?:Cloud,photo?:Photo,command?:LocalCommand){
     if(Date.now()-now>25000) return '请求已超时，请重试。'
     if(photo&&'error' in photo) return photo.error
     if(!text&&!photo) return '我没有收到文字或可识别的图片，请重新发送。'
@@ -198,7 +209,7 @@ export class Core {
       this.turns=this.turns.filter(turn=>now-turn.at<30*60_000)
       if(this.turns.length) input.history=this.turns.map(({question,reply})=>({question,reply}))
     }
-    const out=await this.cfg.model(input)
+    const out=await model(input)
     if(typeof out!=='string'||!out.trim()) throw Error('empty model response')
     if(dm && this.cfg.rememberTurns){
       this.turns.push({at:now,question:text.slice(0,240),reply:out.trim().slice(0,240)})

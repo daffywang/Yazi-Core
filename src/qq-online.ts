@@ -98,9 +98,11 @@ function invite(access:Directory,kind:Kind){
 }
 
 function showGroup(access:Directory,id:number){
+  for(const c of access.roster().list())
+    console.log('  '+c.alias+' · '+c.role+' · '+(c.member?'发言账号已确认':'发言账号待核对'))
   const rule=access.groupRule(id)
   if(!rule?.enabled) return console.log('  仅响应群内 @鸭仔。')
-  console.log(rule.enabled===2?'  群成员模式已开启 · 本机 Qwen 判断接话 · 角色称呼仅在本群临时有效':
+  console.log(rule.enabled===2?'  群成员模式已开启 · 本机 Qwen 判断接话 · 称呼和互动记忆按本群账号保留':
     '  群聊智能接话已开启 · @、喊鸭仔、同一成员 2 分钟内追问')
   console.log(rule.observed?'  最近收到普通群消息 '+new Date(rule.observed).toLocaleString():
     '  尚未检测到普通群消息。请群主在手机 QQ 检查鸭仔是否可接收全部群消息。')
@@ -151,11 +153,28 @@ async function main(){
       console.log('已清除本机 QQ 授权、配对和未用邀请码。群约定仍保留。')
       return
     }
+    if(command==='--group-friends'||command==='--group-confirm'||command==='--group-friends-clear'){
+      const roster=access.roster()
+      if(command==='--group-friends'){
+        roster.setup(process.argv[3],process.argv[4])
+        if(roster.list().some(c=>!c.member)){
+          console.log('请两位从各自账号在群里发「鸭仔，我是师傅猫」和「鸭仔，我是蛤蟆子」。')
+          console.log('点开两位发言人的资料核对 QQ 号。15 分钟内在 Mac 输入 '+script+'--group-confirm 师傅猫核对号 蛤蟆子核对号。已确认的一位用 - 占位。')
+        }
+      }else if(command==='--group-confirm'){
+        roster.confirm(process.argv[3],process.argv[4])
+      }else{
+        roster.clear()
+        console.log('已移除本群预设昵称和账号关联，个人自称和互动记录仍保留。')
+      }
+      showGroup(access,access.list().find(g=>g.kind==='group')!.id)
+      return
+    }
     if(command==='--group-smart'||command==='--group-at'||command==='--group-social'){
       access.setGroupSmart(command==='--group-social'?'social':command==='--group-smart')
       const group=access.list().find(g=>g.kind==='group')!
       showGroup(access,group.id)
-      if(command==='--group-social') console.log('请告知群成员。部分未点名的短消息会交给本机模型判断。群聊接话不查网、不发给 GPT。点名和已有问答的追问仍沿用原有权限。')
+      if(command==='--group-social') console.log('请告知群成员。自我介绍和部分互动会按人保存在本机。说「鸭仔，暂停自动记忆」可停用。部分未点名的短消息会交给本机模型判断。群聊接话不查网、不发给 GPT。点名和已有问答的追问仍沿用原有权限。')
       if(command==='--group-smart') console.log('请告知群成员。只有被选中回复的消息才按当前设置调用模型或搜索。')
       return
     }
@@ -227,6 +246,7 @@ async function main(){
       const last=access.delivery(g.id)
       if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
     }
+    console.log('自动记忆 · 本机按窗口和发言人保存部分称呼、偏好和经历。发「我的自动记忆」查看个人开关。')
     showGPT(access)
     if(first){
       if(!grants.some(g=>g.kind==='dm')) invite(access,'dm')
@@ -238,6 +258,9 @@ async function main(){
 }
 
 const errors:Record<string,string>={
+  aliases:'请按师傅猫、蛤蟆子的顺序填写两个不同的简短昵称，不能输入 QQ 号。',
+  'aliases exist':'群友档案已经存在。请先核对 --status。确需重新配对可用 --group-friends-clear 移除两位的关联。',
+  ticket:'未确认。请核对两条消息的发言人、核对号和顺序，过期后重新自我介绍。已经确认的一位用 - 占位。',
   platform:'请在 Mac 上运行。',running:'后台正在运行，请先运行 '+script+'--stop。',
   stopped:'请先运行 '+script+'--online。',grant:'授权编号不存在，请先查看 --status。',
   'gpt grant':'请提供已绑定的私聊编号和 1 到 100 的调用上限。请先开通本人私聊，再单独选择群聊。',

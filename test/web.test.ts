@@ -30,6 +30,8 @@ test('capability reply uses actual runtime flags and avoids unnecessary model ca
   assert.match(answer,/看图/)
   assert.match((await router.respond('你能上网吗？',{...cloud,lookup:undefined},now))!,/关闭/)
   assert.match((await router.respond('你可以浏览网页吗？',undefined,now))!,/本地 Qwen/)
+  assert.match((await router.respond('你现在可以生成图片回复吗？',cloud,now))!,/能看图.*还不能.*生成图片/)
+  assert.match((await router.respond('你能画画吗？',undefined,now))!,/没有开启识图/)
   assert.equal(requests.length+prompts.length,0)
   await router.respond('你能帮我搜索 Cloudflare 最新新闻吗？',cloud,now)
   assert.equal(requests.length,1)

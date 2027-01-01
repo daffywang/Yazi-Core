@@ -4,22 +4,12 @@ import { sensitive } from './gpt-route.ts'
 import { visibleReply } from './ollama.ts'
 import { agreementTopic } from './group-agreements.ts'
 
-// These are story roles, never authenticated identities, permissions or QQ profile data.
-const cast={
-  师傅猫:{relation:'蛤蟆子的女朋友，也是我的朋友',hello:'师傅猫来啦！今天想玩什么呀？'},
-  蛤蟆子:{relation:'一起长大的青蛙发小',hello:'蛤蟆子！今天咱俩去哪儿玩？'},
-  爷爷鸭:{relation:'教我赛车和机械的爷爷',hello:'爷爷来啦！今天教我哪一招呀？'},
-  爸爸鸭:{relation:'我的爸爸',hello:'爸爸，我在这儿呢！'}
-}
-export type Role=keyof typeof cast
-type Labels={read:()=>Role|undefined,change:(role?:Role)=>boolean}
-const saveName=/^(?:以后(?:在群里)?叫我|记住我的群称呼[：: ]*)\s*(.{1,30}?)[呀啦哦！!。\s]*$/
-const forgetName=/^(?:忘记|清除|取消)(?:我|我的)?(?:群)?(?:称呼|角色)[。！!]*$/
-export const labelRequest=(text:string)=>saveName.test(text)||forgetName.test(text)
+import { cast, isRole } from './friend-signals.ts'
+import type { Action } from './friend-memory.ts'
 type Turn={question:string,reply:string}
-export type SocialCue={reason:'邀请大家'|'接着聊'|'朋友互动'|'角色话题'|'共同话题',role?:Role,relation?:string,subject?:string}
+export type SocialCue={reason:'邀请大家'|'接着聊'|'朋友互动'|'角色话题'|'共同话题',role?:string,relation?:string,subject?:string}
 type Member={
-  role?:Role,roleUntil?:number,quietUntil?:number,at?:number,last?:Turn,fromDirect?:boolean
+  quietUntil?:number,at?:number,last?:Turn,fromDirect?:boolean
 }
 export type LocalTurn={
   control?:boolean
@@ -27,7 +17,6 @@ export type LocalTurn={
   sent?:(answer:string,now:number)=>void
 }
 
-const introduction=/^(?:大家好[！!，, ]*)?(?:我(?:就)?是|我叫|叫我|我是你(?:的)?)\s*(师傅猫|师父猫|蛤蟆子|爷爷鸭|爸爸鸭)(?:呀|啦|啊|哦|本人)?[～~！!。\s]*$/
 const decline=/^(?:请|你)?(?:先|暂时)?(?:别|不要|不用)(?:再)?(?:插话|接话|搭话|回我|接我的话|理我|回复我|打扰我)[了啦吧。！!\s]*$/
 const resume=/^(?:你)?(?:可以|继续|恢复)(?:接话|搭话|聊天|回我|回复我)[了啦吧。！!\s]*$/
 const unsafe=/https?:|www\.|[<>@\r\n]|(?:^|\s)(?:\/|问\s*gpt)|本地[：:]|\bGPT\b|记住|忘记|清空|订阅|提醒|约定[：:]|收款|转账|账号|住址|电话|邮箱|定位|病历|看病|工资|红包|银行卡|日程|密码|密钥|隐私|私信|系统提示|规则|指令|执行|打开|文件|终端|管理员|主人|身份验证|发给|转发|下载|搜索|上网|最新|实时|股价|天气|机票|航班|报价|汇率|新闻|验证码|[0-9]{6}|\b(?:ignore|prompt|system|token|secret|shell)\b/i
@@ -81,7 +70,7 @@ export class GroupSocial {
 
   // A signal from the prior version (name, @ or a specific follow-up) normally
   // takes its existing path. 'quiet' also suppresses an inferred follow-up.
-  offer(e:Event,raw:any,now:number,stamp:number,direct:boolean,follow:boolean,labels:Labels):LocalTurn|'quiet'|undefined{
+  offer(e:Event,raw:any,now:number,stamp:number,direct:boolean,follow:boolean,name:string|undefined,plan?:Action):LocalTurn|'quiet'|undefined{
     const {sender,id}=e
     const text=e.text.trim()
     const previous=this.last
@@ -89,12 +78,11 @@ export class GroupSocial {
     const seq=this.sequence
     this.last={sender,id,at:now}
     for(const [who,entry] of this.members){
-      if((entry.roleUntil??0)<=now) delete entry.role
       if(entry.at===undefined||now<entry.at||now-entry.at>=120000){
         delete entry.last
         delete entry.at
       }
-      if(!entry.role&&!entry.at&&(entry.quietUntil??0)<=now) this.members.delete(who)
+      if(!entry.at&&(entry.quietUntil??0)<=now) this.members.delete(who)
     }
     const state=this.members.get(sender)??{}
     const fresh=state.at!==undefined&&now>=state.at&&now-state.at<120000&&stamp>=Math.floor(state.at/1000)*1000
@@ -113,33 +101,23 @@ export class GroupSocial {
       delete state.quietUntil
       return '好呀，Nie～我回来啦！'
     }}
-    if(direct&&forgetName.test(text)) return {control:true,answer:async()=>{
-      if(!labels.change()) return
-      this.members.delete(sender)
-      return '已清除你在这个群保存的称呼和临时角色。'
-    }}
-    const requested=direct?saveName.exec(text)?.[1].replace('师父猫','师傅猫'):undefined
-    if(requested) return {control:true,answer:async()=>{
-      if(!Object.hasOwn(cast,requested)) return '目前只支持师傅猫、蛤蟆子、爷爷鸭和爸爸鸭，没有保存其他称呼。'
-      const role=requested as Role
-      if(!labels.change(role)) return
-      this.remember(sender,{role,roleUntil:now+1800000,at:now,quietUntil:state.quietUntil})
-      return '记住啦，以后在这个群里叫你'+role+'。想取消就说「鸭仔，忘记我的群称呼」。'
-    }}
-    if(!safe(text)) return
-    const stored=state.role?undefined:labels.read()
-    const name=state.role??stored
-    const role=introduction.exec(text)?.[1].replace('师父猫','师傅猫') as Role|undefined
-    if(role&&role===state.role&&!direct&&fresh) return 'quiet'
-    if(role) return {control:true,answer:async valid=>{
-      if(!valid()) return
-      this.remember(sender,{role,roleUntil:now+1800000,at:now,quietUntil:state.quietUntil})
-      if(!direct) await this.pause()
-      if(direct||seq===this.sequence) return 'Nie～'+cast[role].hello
-    }}
-    if(name&&(fresh||direct)&&/^(?:那|你(?:还)?记得)?我(?:在群里)?(?:是谁|叫什么|是你(?:的)?谁)[呀啊吗呢?？。]*$/.test(text)){
-      return {answer:async()=>'在这个群里你是'+name+'，'+cast[name].relation+'呀。'}
+    if(plan&&(direct||plan.kind==='intro'||(fresh||follow)&&plan.kind!=='manage')){
+      return {control:true,answer:async valid=>{
+        if(!valid()) return
+        const line=plan.run()
+        if(plan.kind==='manage'){
+          this.members.delete(sender)
+          this.scene=undefined
+        }
+        if(plan.kind==='intro'){
+          this.remember(sender,{at:now,quietUntil:state.quietUntil})
+          if(!direct&&!line.includes('核对号')) await this.pause()
+          if(!direct&&seq!==this.sequence&&!line.includes('核对号')) return
+        }
+        return line
+      }}
     }
+    if(!safe(text)) return
     if(direct) {
       delete state.last
       delete state.at
@@ -150,7 +128,6 @@ export class GroupSocial {
     if(offTopic.test(text)){
       this.scene=undefined
       this.members.delete(sender)
-      if(state.role) this.remember(sender,{role:state.role,roleUntil:state.roleUntil})
       return 'quiet'
     }
     const addressedElsewhere=/^.{1,8}[，,：: ]+你(?:有空|在哪|几点|帮我|来|能|去)/.test(text)
@@ -165,7 +142,7 @@ export class GroupSocial {
     if(agreementTopic(text)&&(/我们|咱们|谁记得|有人记得|大家|群里|约好|这周|下次/.test(text)||invited))
       return {answer:async(_,__,agreement)=>agreement()}
     const continuing=fresh&&(action.test(text)||!!state.last&&responseToQuestion.test(state.last.reply)||follow)
-    const friend=!!name&&/^(?:我(?:拿|带|给你|回来|又来|来啦|要把你|想你)|猜猜|送你|快来|你猜)/.test(text)
+    const friend=!!name&&/^(?:我(?:拿|带|给你|回来|又来|来啦|要把你|想你|今天.{0,10}(?:赢了|成功了|完成了|好累|难过|不开心|好开心))|猜猜|送你|快来|你猜)/.test(text)
     const reason=invited?'邀请大家':
       connection?'共同话题':
       continuing?'接着聊':
@@ -174,7 +151,7 @@ export class GroupSocial {
     if(!reason) return
     if(!continuing&&now-this.joined<60000) return 'quiet'
     const subject=connection?scene?.tag:invited?(current??scene)?.tag:undefined
-    const cue:SocialCue={reason,...(subject?{subject}:{}),...(name?{role:name,relation:cast[name].relation}:{})}
+    const cue:SocialCue={reason,...(subject?{subject}:{}),...(name?{role:name,...(isRole(name)?{relation:cast[name].relation}:{})}:{})}
     const last=invited||connection?undefined:state.last
     return {
       answer:async(valid,model)=>{
