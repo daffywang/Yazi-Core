@@ -1,0 +1,73 @@
+import test,{type TestContext} from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// Exercise the actual shell control flow without contacting launchd, QQ, npm
+// or the user's home. Simulate a job that stays listed after bootout returns.
+function fixture(t:TestContext){
+  const root=mkdtempSync(join(tmpdir(),'yazi-agent-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const bin=join(root,'scripts')
+  mkdirSync(bin)
+  const plist=join(root,'Library','LaunchAgents','com.daffywang.yazi.qq.plist')
+  mkdirSync(join(root,'Library','LaunchAgents'),{recursive:true})
+  writeFileSync(plist,'test')
+  const file=join(bin,'mac-qq.sh')
+  const original=readFileSync(new URL('../scripts/mac-qq.sh',import.meta.url),'utf8')
+  const script=original.replaceAll('/bin/launchctl','mock-launch-service')
+  assert.doesNotMatch(script,/\blaunchctl\b/)
+  writeFileSync(file,script)
+  function stub(command:string,body:string){
+    writeFileSync(join(bin,command),'#!/bin/bash\n'+body+'\n',{mode:0o700})
+  }
+  stub('uname','if [[ "$1" == -s ]]; then echo Darwin; else echo arm64; fi')
+  stub('sleep','exit 0')
+  stub('mock-launch-service',`
+    if [[ "$1" == bootout ]]; then echo "$DELAY" > "$HOME/remaining"; exit 0; fi
+    [[ "$1" == print ]] || exit 2
+    [[ -e "$HOME/remaining" ]] || exit 0
+    read -r left < "$HOME/remaining"
+    ((left > 0)) || exit 1
+    echo "$((left - 1))" > "$HOME/remaining"
+  `)
+  stub('node',`
+    case "$1" in
+      -p) echo 24 ;;
+      -v) echo v24 ;;
+      --input-type=module) echo 'qwen3:4b 4096 2.5GB' ;;
+      src/qq-online.ts) echo "CLI $2" ;;
+    esac
+  `)
+  stub('npm','echo "stub-npm $1"')
+  stub('ollama','exit 0')
+  const env={HOME:root,PATH:bin+':/usr/bin:/bin',DELAY:'4'}
+  const run=(arg:string)=>execFileSync('/bin/bash',[file,arg],{env,encoding:'utf8'})
+  return {run,file,env,root,plist}
+}
+
+test('stop waits for the old job to disappear before online can select its fast path',t=>{
+  const b=fixture(t)
+  assert.match(b.run('--stop'),/已关闭后台/)
+  assert.equal(existsSync(b.plist),false)
+  const start=b.run('--online')
+  assert.match(start,/stub-npm ci/)
+  assert.match(start,/CLI --online/)
+})
+
+test('a delayed stop times out without deleting the job definition or claiming success',t=>{
+  const b=fixture(t)
+  const result=spawnSync('/bin/bash',[b.file,'--stop'],{env:{...b.env,DELAY:'999'},encoding:'utf8'})
+  assert.equal(result.status,1)
+  assert.match(result.stdout,/仍在退出/)
+  assert.equal(existsSync(b.plist),true)
+})
+
+test('online rechecks the job after runtime selection without reinstalling over a running agent',t=>{
+  const b=fixture(t)
+  assert.doesNotMatch(b.run('--online'),/stub-npm ci/)
+  writeFileSync(join(b.root,'remaining'),'1\n')
+  assert.match(b.run('--online'),/stub-npm ci/)
+})

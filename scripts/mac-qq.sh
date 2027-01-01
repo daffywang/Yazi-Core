@@ -23,6 +23,16 @@ loaded() { /bin/launchctl print "$target" >/dev/null 2>&1; }
 if [[ "$action" == --stop ]]; then
   if loaded; then
     /bin/launchctl bootout "$target" || { echo '停止失败，请检查登录会话。'; exit 1; }
+    # bootout can return while the old job is still visible. Do not let the
+    # next --online skip setup on the basis of that transient registration.
+    for i in {1..80}; do
+      loaded || break
+      sleep 0.25
+    done
+    if loaded; then
+      echo '原后台仍在退出，尚未确认停止。请稍后再查 --status，未运行时用 --online 启动。'
+      exit 1
+    fi
   fi
   rm -f -- "$plist"
   echo '已关闭后台服务和登录自启。保留授权和配对。'
@@ -30,7 +40,7 @@ if [[ "$action" == --stop ]]; then
 fi
 if loaded; then
   case "$action" in
-    --online) set -- --status; action=--status ;;
+    --online) ;;
     --cast-install|--cast-off|--group-friends|--group-confirm|--status|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup) ;;
     *) echo '鸭仔后台已运行。请先用 bash scripts/mac-qq.sh --stop 停止。'; exit 1 ;;
   esac
@@ -85,6 +95,11 @@ if ! node_ready; then
 fi
 echo "已就绪 · Node.js $(node -v) · npm $(npm -v)"
 case "$action" in
+  --online)
+    # Recheck after selecting Node. Keep the requested action for the final
+    # launchd check in qq-online.ts, even if the previous process is exiting.
+    if loaded; then exec node src/qq-online.ts --online; fi
+    ;;
   --group-test) exec node src/group-check.ts ;;
   --cast-install|--cast-off|--group-friends|--group-confirm|--status|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--forget) exec node src/qq-online.ts "$@" ;;
 esac

@@ -172,7 +172,7 @@ async function main(){
   const running=!worker&&loaded()
   if(running&&(command==='--forget'||command==='--relink')) throw Error('running')
   if(command==='--status'||(setup&&running))
-    console.log(running?'后台已加载 · '+states[readState()]:'后台未运行。')
+    console.log(running?'后台已加载 · '+states[readState()]:'后台未运行。用 '+script+'--online 启动。以下为已保存的配置和历史记录。')
   if(!running&&command?.startsWith('--invite-')) throw Error('stopped')
   const {Entry}=await import('@napi-rs/keyring').catch(()=>{throw Error('module')})
   const store=new Entry(label,'qq-bot')
