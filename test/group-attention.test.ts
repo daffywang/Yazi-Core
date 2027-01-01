@@ -186,6 +186,45 @@ test('member mode waits for a successful first send before routing one consecuti
   }
 })
 
+test('a pending answer accepts consecutive questions beyond 15 seconds, even before any reply window opens',async t=>{
+  for(const delay of [15000,15001,45000,121000]){
+    const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+    const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+    b.admin.setGroupSmart('social',b.now())
+    const first=b.post('鸭仔，帮我分析 Cloudflare')
+    await started.promise
+    b.advance(delay)
+    const second=b.post('最大的竞争对手是谁？')
+    b.advance(1000)
+    const third=b.post('为什么这么说？')
+    assert.equal(b.prompts.length,1)
+    reply.resolve('这里是分析')
+    assert.deepEqual(await Promise.all([first,second,third]),['sent','sent','sent'],String(delay))
+    assert.deepEqual(b.sent.map(m=>m.msgId),['1','2','3'])
+    assert.match(b.prompts[1],/Cloudflare/)
+    assert.match(b.prompts[2],/竞争对手/)
+  }
+})
+
+test('a late follow-up still times out from its own receipt and cannot run after that',async t=>{
+  const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+  const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，帮我分析 Cloudflare')
+  await started.promise
+  b.advance(45000)
+  t.mock.timers.enable({apis:['setTimeout']})
+  const second=b.post('最大的竞争对手是谁？')
+  b.advance(20000)
+  t.mock.timers.tick(20000)
+  assert.equal(await second,'ignored')
+  assert.equal(b.admin.recentChecks(2,b.now())[0].reason,'waitTimeout')
+  reply.resolve('这里是分析')
+  assert.equal(await first,'sent')
+  assert.equal(b.prompts.length,1)
+  assert.deepEqual(b.sent.map(m=>m.msgId),['1'])
+})
+
 test('three quick questions keep receipt order and topic, duplicate and overflow do not cancel them',async t=>{
   const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
   const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
@@ -209,7 +248,7 @@ test('three quick questions keep receipt order and topic, duplicate and overflow
 })
 
 test('a failed middle turn, interleaving member or revoked permission stops the queue',async t=>{
-  for(const change of ['delivery','speaker','policy']){
+  for(const late of [false,true])for(const change of ['delivery','speaker','policy']){
     const started=Promise.withResolvers<void>(),wait=Promise.withResolvers<void>()
     let n=0
     const b=fixture(t,{answer:async()=>{
@@ -219,6 +258,10 @@ test('a failed middle turn, interleaving member or revoked permission stops the 
     b.admin.setGroupSmart('social',b.now())
     const first=b.post('鸭仔，帮我分析一下微软')
     const second=b.post('最大的竞争对手是谁？')
+    if(late){
+      await started.promise
+      b.advance(28000)
+    }
     const third=b.post('为什么这么说？')
     await started.promise
     if(change==='delivery')b.fail(true)

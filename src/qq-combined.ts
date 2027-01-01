@@ -180,8 +180,10 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const seqAtReceipt=group?++arrival:0
       let waited=0
       let conversationStamp=stamp
+      // A live pending reply keeps the conversation open. Check ordering and
+      // clock rollback here, then start each new question's own wait below.
       if(group&&!group.mentioned&&member&&before&&before.grant===grant.id&&before.rule===rule.id&&
-        before.sender===group.sender&&before.seq+1===seqAtReceipt&&now>=before.at&&now-before.at<=15000&&stamp>=before.stamp&&text.length<=120&&
+        before.sender===group.sender&&before.seq+1===seqAtReceipt&&now>=before.at&&stamp>=before.stamp&&text.length<=120&&
         !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
         !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&
         addressedByName(text)===undefined&&(currentReply(text)||wantsMore(text)||/^(?:那它|那他|那她|那这|那你|然后呢|再说说)/.test(text))){

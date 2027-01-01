@@ -22,6 +22,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
+const release='鸭仔 v2.6'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -177,6 +178,7 @@ function showGroup(access:Directory,id:number){
   if(!rule?.enabled) return console.log('  仅响应群内 @鸭仔。')
   console.log(rule.enabled===2?'  群成员模式已开启 · 本机 Qwen 判断接话 · 称呼和互动记忆按本群账号保留':
     '  群聊智能接话已开启 · @、喊鸭仔、同一成员 2 分钟内追问')
+  if(rule.enabled===2)console.log('  回复处理中可连续追问两条 · 每条从收到起最多等上一轮 20 秒')
   console.log(rule.observed?'  最近收到普通群消息 '+new Date(rule.observed).toLocaleString():
     '  尚未检测到普通群消息。请群主在手机 QQ 检查鸭仔是否可接收全部群消息。')
 }
@@ -260,7 +262,7 @@ async function main(){
   }
   try{
     if(command==='--why'){
-      console.log('鸭仔 v2.5 · 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
+      console.log(release,'· 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
       for(const g of access.list()){
         const entries=access.recentChecks(g.id,Date.now())
         const last=access.delivery(g.id)
@@ -435,8 +437,7 @@ async function main(){
       for(let i=0;i<30&&readState()!=='online';i++) await sleep(500)
       console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
     }
-    console.log('鸭仔 v2.3 · 口语经历识别 · 分段备份与恢复演练')
-    console.log('鸭仔 v2.5 ·',access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
+    console.log(release,'·',access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
