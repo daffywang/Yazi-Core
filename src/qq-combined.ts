@@ -1,3 +1,4 @@
+import { voiceDirection } from './character.ts'
 import { timings, measure, elapsed } from './reply-timing.ts'
 import { archiveCommand } from './memory-archive.ts'
 import { linkToken, linkMessage } from './linked-memory.ts'
@@ -231,7 +232,11 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           (!localTurn||clock()-stamp<=30000))
         if(!peer){
           const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
-            localContext:access?(sender,q)=>access.friend(grant.id,sender,kind==='group').hints(q):undefined})
+            localContext:access?(sender,q)=>{
+              const author=access.friend(grant.id,sender,kind==='group')
+              const voice=author.currentVoice(clock())
+              return {friend:voice?.listen?[]:author.hints(q),voice}
+            }:undefined})
           peer={core,attention,active:0,removed:false}
           peers.set(grant.id,peer)
         }
@@ -277,7 +282,11 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
               return withGPT(async()=>{
                 const notice=reserve('gpt',step)
                 if(notice) return {notice}
-                const prompt=verified?'当前发言者的已核对角色是'+verified+'。不要虚构以前的对话或引语。\n'+question:question
+                // Style uses the current turn and trusted flags only. No local
+                // notes, nicknames, histories or mood records leave with it.
+                const direction=voiceDirection(photo||step?'':event.text,
+                  photo||step?{verified}:friend?.currentVoice(clock()))
+                const prompt=direction?direction+'\n'+question:question
                 return {answer:await measure('gpt',()=>gpt(prompt,image))}
               })
             }

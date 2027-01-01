@@ -3,6 +3,7 @@ import { topics } from './associations.ts'
 import { eventFacts } from './episode.ts'
 import type { Link } from './linked-memory.ts'
 import { castNames, withPeople, type Companion } from './participants.ts'
+import { tellStory } from './memory-voice.ts'
 import { storyQuote, type Part, type Story } from './story.ts'
 import { themes } from './themes.ts'
 
@@ -38,10 +39,10 @@ export function relationQuestion(q:string):Request|undefined{
 function answerWith(lead:string,stories:Story[],ordered=false):Reply{
   const [first,second]=stories
   if(!first)return {answer:lead}
-  if(!second)return {answer:lead+storyQuote(first)+'。',part:{story:first,anchor:first.id,direction:'detail',related:false}}
+  if(!second)return {answer:lead+tellStory(first)+'。',part:{story:first,anchor:first.id,direction:'detail',related:false}}
   const options=[first,second].map((s,i)=>{
     const when=ordered?(i?'最近记下的，':'最早记下的，'):''
-    return (i+1)+'. '+when+storyQuote(s)+'。'
+    return (i+1)+'. '+when+tellStory(s)+'。'
   })
   return {answer:lead+'\n'+options.join('\n')+'\n想听哪一件？说「第一件」或「第二件」就好。',
     part:{story:second,anchor:first.id,direction:'choose',related:false}}
@@ -131,5 +132,5 @@ export function relationReply(db:DatabaseSync,scope:Scope,link:Link|undefined,re
   for(const other of evidence(roles)){
     if(other.body!==last.body)return answerWith(who+'一起的事，我想起这两件。',[last,other])
   }
-  return answerWith('我记得这件，',[last])
+  return answerWith('记得呀，',[last])
 }

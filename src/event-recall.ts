@@ -1,10 +1,11 @@
+import { tellStory } from './memory-voice.ts'
 import { trioCue, trioPartners, withPeople } from './participants.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { eventFacts } from './episode.ts'
 import type { Link } from './linked-memory.ts'
 import { latestPointer, storyFocus, type Part, type Story } from './story.ts'
 
-type Field='who'|'where'|'time'|'what'|'why'|'next'|'summary'
+type Field='source'|'correct'|'who'|'where'|'time'|'what'|'why'|'next'|'summary'
 type Scope=[number,string]
 type Request={field:Field,present?:string,trio?:boolean,choice?:1|2,person?:string,place?:string,activity?:string,verb?:string,order?:'first'|'last',room:boolean,implicit:boolean,shared:boolean,atPlace:boolean}
 const questions:[Field,RegExp][]=[
@@ -20,6 +21,10 @@ const questions:[Field,RegExp][]=[
 // locations into lookups. Require an episode cue or a live conversation.
 export function eventQuestion(q:string):Request|undefined{
   if(q.length>64||/私下|私聊|保密|别人|他们|你们|听说|转述|秘密|下次|明天|计划|帮我查|搜索|图片|生成|推荐|价格|[@<>]/.test(q))return
+  const source=/^(?:我(?:当时|那时|那天|那次|原来)(?:是?怎么说的|说了什么)|我(?:当时|那次)?的原话(?:是什么)?|(?:这段回忆|这条记忆|那次|当时)的?原话(?:是什么)?|(?:给我)?看(?:看)?原话|原话|这件事你是?怎么知道的|这段回忆从哪来的|这条记忆的来源|哪条记忆)$/.test(q)
+  const correct=/^(?:(?:这件事|这条|这段回忆|这条记忆)你?记错了|你记错了|怎么更正这条记忆|这件事记得不对)$/.test(q)
+  const general=/^你是?怎么(?:知道|记得)的?$/.test(q)
+  if(source||correct||general)return {field:correct?'correct':'source',room:false,implicit:general||q==='你记错了',shared:false,atPlace:false}
   const attendance=/^(?:那次|那天|当时|那回)[，,]?(师傅猫|蛤蟆子|鸭仔|你)(?:也|有|有没有)?(?:在场|在|一起去|参加|参与|同行|一起参加|一起)(?:了|过)?$/.exec(q)
   if(attendance)return {field:'who',present:attendance[1]==='你'?'鸭仔':attendance[1],room:false,implicit:false,shared:false,atPlace:false}
   const choice=/^(?:我说的是|说的是|就|是)?第([一二12])(?:件|个|段|次)(?:事|那个|那件|那次)?$/.exec(q)
@@ -86,10 +91,10 @@ function select(db:DatabaseSync,scope:Scope,link:Link|undefined,q:Request,self?:
   return selected.sort((a,b)=>first?a.id-b.id:b.id-a.id)
 }
 
-function describe(story:Story,field:Field){
+function describe(story:Story,field:Exclude<Field,'source'|'correct'>){
   const f=eventFacts(story.body)
   const lead=story.fromRoom?'群里你说过':'你说过'
-  if(field==='summary')return lead+'「'+story.body+'」。'
+  if(field==='summary')return tellStory(story)+'。'
   if(!f)return '这件事我只记下了原话，'+lead+'「'+story.body+'」。'
   switch(field){
     case 'who':
@@ -103,7 +108,7 @@ function describe(story:Story,field:Field){
       '你当时说的是「'+f.time+'」。':'你没提具体是哪天，我只记得这件事。'
     case 'why':return f.why?lead+'是因为'+f.why+'。':'那次我没记下原因，就不乱猜啦。'
     case 'next':return f.next?lead+'「'+f.next+'」。':'后来的事我还没记下来。'
-    case 'what':return lead+'「'+story.body+'」。'
+    case 'what':return tellStory(story)+'。'
   }
 }
 
@@ -128,6 +133,13 @@ export function recallEvent(db:DatabaseSync,scope:Scope,link:Link|undefined,q:Re
         part:{anchor:rows[0].id,story:rows[1],direction:'choose',related:false},follow:false}
     }
     part=latestPointer(rows[0])
+  }
+  if(q.field==='source'||q.field==='correct'){
+    const story=part.story
+    const where=story.fromRoom?'群里':'这里'
+    const answer=q.field==='source'?'我在'+where+'记下的 #'+story.id+' 是「'+story.body+'」。':
+      '我先不改。要更正这件事，请在'+where+'发「更正自动记忆 #'+story.id+'：正确的经历」。'
+    return {answer,part,follow}
   }
   if(q.present){
     // storyFocus has verified the speaker, link, visibility and both choices.

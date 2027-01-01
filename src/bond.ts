@@ -49,9 +49,9 @@ export function bondReply(db:DatabaseSync,scope:Scope,link:Link|undefined,q:stri
   return intro+example+(/熟/.test(q)?'就是这样，一次听你讲一点，慢慢就熟起来啦，Nie～':'光凭这些，我还说不好你变了多少。')
 }
 
-export function followThrough(line:string,body:string){
+export function followThrough(line:string,body:string,turn=0){
   const mentions=(pattern:RegExp)=>pattern.test(line)&&pattern.test(body)
-  if(mentions(/卡丁车|赛车|赛道|刷圈|圈速|跑圈|过弯|练车/))return '这次想刷个新圈速，还是单纯去过过瘾？'
-  if(mentions(/火锅|涮肉|涮锅|锅底|打边炉/))return '这回想涮点什么？我那碗可别放香菜呀，Nie～'
-  if(mentions(/合影|合照|自拍|拍照|拍立得/))return '这次想复刻上回的姿势，还是换个新花样？'
+  if(mentions(/卡丁车|赛车|赛道|刷圈|圈速|跑圈|过弯|练车/))return turn%2?'光听你说我都想戴头盔了。这回打算冲圈速吗？':'这次想刷个新圈速，还是单纯去过过瘾？'
+  if(mentions(/火锅|涮肉|涮锅|锅底|打边炉/))return turn%2?'我那碗留给我自己调，香菜归你管，哼～':'这回想涮点什么？我那碗可别放香菜呀，Nie～'
+  if(mentions(/合影|合照|自拍|拍照|拍立得/))return turn%2?'这次拍照我可得把头顶那撮毛理好。':'这次想复刻上回的姿势，还是换个新花样？'
 }

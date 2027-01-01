@@ -1,4 +1,4 @@
-import { character, responseStyle } from './character.ts'
+import { character, voiceDirection } from './character.ts'
 import type { Model, ModelInput } from './core.ts'
 import { qqProfile } from './qq-profile.ts'
 export const modelName='qwen3:8b'
@@ -21,8 +21,8 @@ const persona=[
   '/no_think'
 ].join('\n')
 
-function messages({question,facts,history=[],social,friend}:ModelInput){
-  const style=responseStyle(question)
+function messages({question,facts,history=[],social,friend,voice}:ModelInput){
+  const style=voiceDirection(question,voice)
   if(social){
     // No general assistant instructions, tools, records or unrelated history.
     return [

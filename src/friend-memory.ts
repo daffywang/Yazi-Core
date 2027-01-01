@@ -1,9 +1,11 @@
+import { reminisce } from './memory-voice.ts'
+import { personalReply, type VoiceTurns } from './voice.ts'
 import { castNames, namedCompanions, trioCue } from './participants.ts'
 import { relationQuestion, relationReply } from './relations.ts'
 import {eventQuestion,recallEvent} from './event-recall.ts'
 import {trimReaction} from './episode.ts'
 import { bondQuestion, bondReply, followThrough } from './bond.ts'
-import { initStory, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext } from './story.ts'
+import { initStory, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext, visibleStory } from './story.ts'
 import { initTopics, tagNote, relationship, tradition, association, rememberSuggestion } from './associations.ts'
 import { sensitive } from './gpt-route.ts'
 import { initLinks, linkedMemory, linkMessage, suitablePreference, type Link } from './linked-memory.ts'
@@ -102,11 +104,14 @@ export class Friend{
   private db:DatabaseSync
   private scope:[number,string]
   private group:boolean
-  constructor(db:DatabaseSync,id:number,member:string,group:boolean){
+  private voice:VoiceTurns
+  constructor(db:DatabaseSync,id:number,member:string,group:boolean,voice:VoiceTurns){
+    this.voice=voice
     this.db=db
     this.scope=[id,member]
     this.group=group
   }
+  currentVoice(now:number){return this.voice.read(this.scope,this.verifiedRole(),now)}
   endStory(){forgetStory(this.db,this.scope)}
   private profile(){return this.db.prepare('SELECT name,paused,revision FROM friends WHERE grant_id=? AND member=?').get(...this.scope) as Profile|undefined}
   private links(){return linkedMemory(this.db,this.scope,this.group)}
@@ -389,12 +394,19 @@ export class Friend{
       const lookup=()=>this.profile()?.paused?undefined:recallEvent(this.db,this.scope,
         !this.group?this.links().current():undefined,detailRequest,now,detailRequest.trio||detailRequest.present?this.verifiedRole():undefined)
       const result=lookup()
-      if(result)return {kind:result.follow?'story':'recall',run:()=>result.answer,
-        valid:()=>{
+      if(result){
+        const valid=()=>{
           const current=lookup()
-          return current?.answer===result.answer&&current.part?.story.id===result.part?.story.id&&current.part?.anchor===result.part?.anchor
-        },
-        sent:()=>{if(result.part)shown(this.db,this.scope,now,result.part)}}
+          return current?.answer===result.answer&&current.part?.story.id===result.part?.story.id&&
+            current.part?.story.body===result.part?.story.body&&current.part?.anchor===result.part?.anchor
+        }
+        return {kind:result.follow?'story':'recall',run:()=>result.answer,valid,
+          sent:()=>{
+            if(!valid())return
+            if(result.part)shown(this.db,this.scope,now,result.part)
+            else this.endStory()
+          }}
+      }
     }
     if(bondQuestion.test(q)){
       if(this.profile()?.paused)return local('你已经暂停自动记忆，我先不翻以前的事。')
@@ -452,30 +464,42 @@ export class Friend{
         '最早，'+storyQuote(early)+'。后来，'+storyQuote(recent)+'。':''
       return local(start+(r.frequent?'你提过好几回'+r.frequent+'。':'')+changes+'Nie～')
     }
+    const role=this.verifiedRole()
+    const tone=this.voice.current(this.scope,role,now)
+    const personal=personalReply(line,role,tone.turn)
+    if(personal&&(personal.change||tone.listenUntil<=now)){
+      let used=false
+      const valid=()=>this.verifiedRole()===role
+      return {kind:'persona',run:()=>{used=true;return personal.text},valid,
+        sent:()=>{
+          if(!used||!valid())return
+          this.endStory()
+          this.voice.delivered(this.scope,role,now,personal.change)
+        }}
+    }
     const food=duckReply(line)
     if(food) return local(food,'persona')
     // A conversational callback, never a replacement for a tool request.
     // In a group association() sees only the speaker's public episodes.
-    if(!this.profile()?.paused&&!sensitive.test(line)&&line.length<=70&&
+    if(tone.listenUntil<=now&&!this.profile()?.paused&&!sensitive.test(line)&&line.length<=70&&
       /^(?:哎|哎呀|唉|哈哈|突然|好|真|有点|我|咱|最近|今天|这几天|现在|又|想|好想|要不|好久|有空|好怀念|还想|看见|看到|一看到|每次|要是能)/.test(q)&&
       /想(?:和|跟|与)(?:师傅猫|蛤蟆子|鸭仔)|想吃|想喝|想去|想玩|想跑|想拍|想看|想念|馋|怀念|好久没|又想|再去|再来一次|好想|突然想起|让我想起|就想起|想再|想重温|想回|想坐|想逛|想打|想来点|想开|想尝|想做/.test(q)&&
       !/搜索|查|预订|价格|推荐|机票|航班|天气|最新|难过|生气|伤心|分手|不开心|受伤|好累|压力|委屈|生病|新闻|生成|画一|帮我|私下|秘密|保密|不要|别说|别提|不想|不喜欢|打算查|我是谁|https?:|[<>@]/.test(q)){
-      const role=this.verifiedRole()
       const past=association(this.db,this.scope,line,linkedDM,true,now,role)
       if(past){
-        const r=relationship(this.db,this.scope,linkedDM)
-        const prefix=role?role+'，':''
         const valid=()=>{
-          if(this.profile()?.paused||this.verifiedRole()!==role)return false
+          if(this.profile()?.paused||this.verifiedRole()!==role||this.currentVoice(now)?.listen)return false
           const current=association(this.db,this.scope,line,this.group?undefined:this.links().current(),true,now,role)
           return current?.id===past.id&&current.body===past.body&&current.fromRoom===past.fromRoom
         }
-        const quote=(past.fromRoom?'你在群里说过':'你说过')+'「'+past.body+'」'
-        const ending=followThrough(q,past.body)??(r.familiar?'这次有什么新花样？':/吃|喝|馋/.test(q)?'这次还想来点一样的吗？':'那次你最喜欢哪一段呀？')
-        return {kind:'association',run:()=>prefix+'我想起'+quote+'。'+ending,
+        const lineOut=reminisce(past,role,tone.turn,q,followThrough(q,past.body,tone.turn))
+        return {kind:'association',run:()=>lineOut,
           valid,
           sent:()=>{
-            if(!valid())return
+            if(this.profile()?.paused||this.verifiedRole()!==role)return
+            const current=visibleStory(this.db,this.scope,this.group?undefined:this.links().current(),past.id)
+            if(current?.body!==past.body||current.fromRoom!==past.fromRoom)return
+            this.voice.delivered(this.scope,role,now)
             rememberSuggestion(this.db,this.scope,past.id,now)
             shown(this.db,this.scope,now,latestPointer(past))
           }}

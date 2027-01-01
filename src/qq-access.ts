@@ -1,3 +1,4 @@
+import { VoiceTurns } from './voice.ts'
 import type { QueueStatus } from './group-queue.ts'
 import { paths, reasons, type Path, type Reason } from './reply-reasons.ts'
 import { MemoryCloud } from './cloud-memory.ts'
@@ -20,6 +21,7 @@ const hash=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts
 
 // Local records are grant-scoped. No bot credentials or full chat transcripts.
 export class Directory {
+  private voice=new VoiceTurns()
   readonly personal:Personal
   readonly cloud:MemoryCloud
   private db:DatabaseSync
@@ -214,7 +216,7 @@ export class Directory {
     if(!this.db.prepare('SELECT 1 FROM grants WHERE id=? AND app=? AND kind=?').get(id,this.app,group?'group':'dm')) throw Error('grant')
     const origin=this.db.prepare('SELECT origin FROM memory_origin WHERE grant_id=?').get(id)?.origin??id
     const member=hash(this.app,group?'group-label':'dm-label',String(origin),sender)
-    return new Friend(this.db,id,member,group)
+    return new Friend(this.db,id,member,group,this.voice)
   }
   roster(){
     const group=this.list().find(g=>g.kind==='group')

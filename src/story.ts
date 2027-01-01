@@ -1,3 +1,4 @@
+import { tellStory } from './memory-voice.ts'
 import type {DatabaseSync} from 'node:sqlite'
 import type {Link} from './linked-memory.ts'
 
@@ -61,7 +62,7 @@ export function storyTurn(db:DatabaseSync,scope:Scope,link:Link|undefined,line:s
     const story=find(db,scope,link,true)
     if(!story) return {answer:'我还没有记下咱们的经历。'}
     const part:Part={story,anchor:story.id,direction:'forward',related:false}
-    return {answer:'最早记下的那件事，'+storyQuote(story)+'。',part}
+    return {answer:'最早记下的那件事，'+tellStory(story)+'。',part}
   }
   if(!storyNext.test(line)) return
   const current=storyFocus(db,scope,link,now)
@@ -70,7 +71,7 @@ export function storyTurn(db:DatabaseSync,scope:Scope,link:Link|undefined,line:s
   const story=find(db,scope,link,forward,current.story.id,current.related?current.anchor:undefined)
   if(!story) return {answer:forward?'再往后，我还没记下别的相关经历。':'再往前，我没找到别的相关经历。'}
   const part:Part={story,anchor:current.anchor,related:!!current.related,direction:forward?'forward':'backward'}
-  return {part,answer:(forward?'后来，':'更早一点，')+storyQuote(story)+'。'}
+  return {part,answer:(forward?'后来，':'更早一点，')+tellStory(story)+'。'}
 }
 
 // A detail question reads only the specific story that was successfully
@@ -80,17 +81,18 @@ export function storyFocus(db:DatabaseSync,scope:Scope,link:Link|undefined,now:n
     .get(...scope,now-600000,now)
   if(!row) return
   // Revalidate both references, including a linked group, on every turn.
-  const visible=voices(scope,link)
-  function resolve(id:number){
-    for(const [g,m] of visible){
-      const note=db.prepare(`SELECT n.id,n.at,n.body FROM friend_notes n JOIN friends f USING(grant_id,member)
-        WHERE n.id=? AND n.grant_id=? AND n.member=? AND n.kind='经历' AND f.paused=0`).get(id,g,m)
-      if(note)return {id:Number(note.id),at:Number(note.at),body:String(note.body),fromRoom:g!==scope[0]}
-    }
-  }
+  const resolve=(id:number)=>visibleStory(db,scope,link,id)
   const first=resolve(Number(row.anchor))
   const last=row.last===row.anchor?first:resolve(Number(row.last))
   if(!first||!last)return
   if(choice&&row.direction!=='choose')return
   return {story:choice===1?first:last,anchor:first.id,direction:row.direction as Part['direction'],related:!!row.related}
+}
+
+export function visibleStory(db:DatabaseSync,scope:Scope,link:Link|undefined,id:number):Story|undefined{
+  for(const [g,m] of voices(scope,link)){
+    const note=db.prepare(`SELECT n.id,n.at,n.body FROM friend_notes n JOIN friends f USING(grant_id,member)
+      WHERE n.id=? AND n.grant_id=? AND n.member=? AND n.kind='经历' AND f.paused=0`).get(id,g,m)
+    if(note)return {id:Number(note.id),at:Number(note.at),body:String(note.body),fromRoom:g!==scope[0]}
+  }
 }

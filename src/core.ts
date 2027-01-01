@@ -1,3 +1,4 @@
+import type { Voice } from './character.ts'
 import type { Explain } from './reply-reasons.ts'
 import { elapsed } from './reply-timing.ts'
 import { labelRequest } from './friend-signals.ts'
@@ -12,11 +13,11 @@ import { InvalidReply } from './ollama.ts'
 import { GPTRouter, type Cloud } from './gpt-route.ts'
 
 type Turn={question:string,reply:string}
-export type ModelInput={question:string,facts:string[],friend?:string[],history?:Turn[],social?:SocialCue}
+export type ModelInput={voice?:Voice,question:string,facts:string[],friend?:string[],history?:Turn[],social?:SocialCue}
 export type Model=(input:ModelInput)=>Promise<string>
 export type Event=DirectEvent & {group:string,mentioned:boolean}
 export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
-type Options={localContext?:(sender:string,query:string)=>string[],grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
+type Options={localContext?:(sender:string,query:string)=>{friend:string[],voice?:Voice},grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type LocalCommand=(text:string)=>string|undefined
 type MediaReply=()=>Promise<'sent'|'unknown'|'ignored'|'duplicate'>
 type Reply=(text:string)=>Promise<void>
@@ -100,8 +101,10 @@ export class Core {
       try{return finish(await media())}catch{return finish('unknown')}
     }
     const model:Model=input=>{
-      const friend=this.cfg.localContext?.(e.sender,input.question)
-      return this.cfg.model(friend?.length?{...input,friend}:input)
+      const context=this.cfg.localContext?.(e.sender,input.question)
+      if(!context)return this.cfg.model(input)
+      const {friend,voice}=context
+      return this.cfg.model({...input,...(friend.length?{friend}:{}),...(voice?{voice}:{})})
     }
     const ping=scope==='c2c'&&!e.photo&&e.text.trim()==='测试连接'
     if(localTurn){
