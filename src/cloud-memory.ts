@@ -1,3 +1,4 @@
+import { BackupProgress } from './backup-progress.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { client,sha,type Head } from './cloud-wire.ts'
 import { indexNote } from './memory-archive.ts'
@@ -16,6 +17,8 @@ type RecordSet=Omit<Scope,'id'>&{
 type Snapshot={format:2,app:string,rooms:RecordSet[]}
 type Wire=ReturnType<typeof client>
 export const problems:Record<string,string>={
+  file:'无法读取或创建恢复文件，请检查路径、权限和文件大小。导出不会覆盖同名文件',
+  occupied:'仅允许恢复到已完成相同配对、没有记忆和角色且未启用同步的新资料库。现有资料未修改',
   pending:'等待登记设备公钥',clock:'请检查系统时间及设备签名',conflict:'版本冲突，已保留双方数据，请检查主设备',
   remote:'云服务暂不可用',integrity:'密文或密钥校验失败，未恢复',recovery:'恢复密钥格式不正确',
   'snapshot size':'加密快照超过本版传输上限，未覆盖已有备份',scope:'请先用同一机器人配对相同的私聊和群聊',
@@ -28,6 +31,7 @@ export class MemoryCloud{
   private db:DatabaseSync
   private app:string
   private busy=false
+  private progress:BackupProgress
   constructor(db:DatabaseSync,app:string){
     this.db=db
     this.app=app
@@ -42,6 +46,7 @@ export class MemoryCloud{
       );
       CREATE TABLE IF NOT EXISTS memory_generation(id INTEGER PRIMARY KEY,version INTEGER NOT NULL);
       INSERT OR IGNORE INTO memory_generation VALUES(1,0);`)
+    this.progress=new BackupProgress(db,app)
     // Only memory changes trigger compression; timing counters, ephemeral
     // messages, watches and graph updates must not churn the cloud archive.
     for(const table of ['grants','friend_notes','friends','group_cast','note_privacy','sharing_denied','personal_notes']){
@@ -50,6 +55,7 @@ export class MemoryCloud{
     }
   }
   state(){return this.db.prepare('SELECT * FROM cloud_state WHERE app=?').get(this.app) as State|undefined}
+  uploadStatus(){return this.progress.status()}
   graphReady(){return !!this.db.prepare('SELECT 1 FROM topic_graph WHERE version=?').get(vocabulary)}
   private generation(){return Number(this.db.prepare('SELECT version FROM memory_generation WHERE id=1').get()!.version)}
   attach(pub:string,enable:boolean){
@@ -80,16 +86,24 @@ export class MemoryCloud{
     try{const out=work();this.db.exec('COMMIT');return out}
     finally{if(this.db.isTransaction) this.db.exec('ROLLBACK')}
   }
-  private install(data:string,st:State,head:Head){
+  private install(data:string,source:{state:State,head:Head}|{offlinePub:string}){
     const snap=JSON.parse(data) as Snapshot,db=this.db
     this.transaction(()=>{
       const current=this.snapshot(),rooms=this.rooms()
       if(snap.format!==2||snap.app!==this.app||!rooms.length||snap.rooms.length!==rooms.length||
         rooms.some(({peer,kind},i)=>snap.rooms[i]?.peer!==peer||snap.rooms[i]?.kind!==kind)) throw Error('scope')
-      const unchanged=sha(JSON.stringify(current))===st.local
       const empty=current.rooms.every(r=>!(r.notes.length||r.manual.length||r.friends.length||r.contacts.length))
-      if(!unchanged&&!(empty&&st.rev===0)) throw Error('changed')
-      if(this.state()?.rev!==st.rev||head.rev<st.rev) throw Error('conflict')
+      const live=this.state()
+      if('offlinePub' in source){
+        if(live&&live.pub!==source.offlinePub)throw Error('keychain')
+        if(!empty||live?.enabled||live?.rev||live?.local)throw Error('occupied')
+        // Do not claim that this file has ever been published to Cloudflare.
+        this.attach(source.offlinePub,false)
+      }else{
+        const {state:st,head}=source
+        if(sha(JSON.stringify(current))!==st.local&&!(empty&&st.rev===0))throw Error('changed')
+        if(live?.rev!==st.rev||head.rev<st.rev)throw Error('conflict')
+      }
       // Rebuild a matching installation only. Never revive grants, pairing
       // codes, pending claims, DM links, GPT settings or watch permissions.
       for(const {id} of rooms){
@@ -131,7 +145,7 @@ export class MemoryCloud{
           db.prepare('INSERT INTO personal_notes(id,owner,body) VALUES(?,?,?)').run(p.id,id,p.body)
       }
       if(JSON.stringify(this.snapshot())!==data) throw Error('integrity')
-      this.mark(st,head,sha(data),this.generation())
+      if('head' in source)this.mark(source.state,source.head,sha(data),this.generation())
     })
   }
   private mark(st:State,head:Head,hash:string,generation:number){
@@ -153,32 +167,50 @@ export class MemoryCloud{
     if(current!==st.local||this.state()?.rev!==head.rev) throw Error('changed')
     return head.rev
   }
-  // Exercise the actual installer on independent, disposable databases. Only
-  // hashed room identities are copied across, never keys, grants or settings.
+  // The same transactional installer and integrity checks run in a disposable
+  // SQLite database for both cloud rehearsals and offline file verification.
+  private async trial(data:string,pub:string,head?:Head){
+    const {Directory}=await import('./qq-access.ts')
+    const scratch=new Directory(':memory:','empty-drill')
+    try{
+      const db=scratch.cloud.db
+      const target=new MemoryCloud(db,this.app)
+      for(const room of this.rooms())db.prepare('INSERT INTO grants(app,kind,peer,created) VALUES(?,?,?,?)')
+        .run(this.app,room.kind,room.peer,Date.now())
+      target.attach(pub,false)
+      target.install(data,head?{state:target.state()!,head}:{offlinePub:pub})
+      if(db.prepare('PRAGMA quick_check').get()?.quick_check!=='ok'||db.prepare('PRAGMA foreign_key_check').get())
+        throw Error('integrity')
+      const count=(table:'friend_notes'|'personal_notes'|'group_cast')=>Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)
+      return {ok:true as const,notes:count('friend_notes'),manual:count('personal_notes'),contacts:count('group_cast')}
+    }finally{scratch.close()}
+  }
+  async exportFile(wire:Wire){
+    if(this.state()?.pub!==wire.pub)throw Error('keychain')
+    const snap=this.transaction(()=>this.snapshot())
+    if(!snap.rooms.length)throw Error('scope')
+    const payload=await wire.sealFile(JSON.stringify({format:'yazi-recovery-1',created:Date.now(),snapshot:snap}))
+    const report=await this.checkFile(wire,payload)
+    return {payload,report}
+  }
+  async checkFile(wire:Wire,payload:string,restore=false){
+    const pack=JSON.parse(await wire.openFile(payload))
+    if(pack?.format!=='yazi-recovery-1'||!Number.isSafeInteger(pack.created)||pack.created<1||
+      !pack.snapshot||pack.snapshot.app!==this.app)throw Error('integrity')
+    const data=JSON.stringify(pack.snapshot)
+    const report=await this.trial(data,wire.pub)
+    if(restore)this.install(data,{offlinePub:wire.pub})
+    return {...report,created:pack.created}
+  }
   async drill(wire:Wire){
     const st=this.state()
     if(!st||st.pub!==wire.pub)throw Error('keychain')
     const head:Head=await wire.request('/head')
     if(!head.digest)throw Error('missing')
     if(head.rev<st.rev)throw Error('conflict')
-    const {Directory}=await import('./qq-access.ts')
-    const rooms=this.rooms()
     const trial=async(source:'pull'|'recover')=>{
-      const scratch=new Directory(':memory:','empty-drill')
-      try{
-        const db=scratch.cloud.db
-        const target=new MemoryCloud(db,this.app)
-        for(const room of rooms)db.prepare('INSERT INTO grants(app,kind,peer,created) VALUES(?,?,?,?)')
-          .run(this.app,room.kind,room.peer,Date.now())
-        target.attach(wire.pub,false)
-        const data=await wire.download(source,head)
-        target.install(data,target.state()!,head)
-        if(db.prepare('PRAGMA quick_check').get()?.quick_check!=='ok'||db.prepare('PRAGMA foreign_key_check').get())
-          throw Error('integrity')
-        const count=(table:'friend_notes'|'personal_notes'|'group_cast')=>Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)
-        return {ok:true as const,notes:count('friend_notes'),manual:count('personal_notes'),contacts:count('group_cast')}
-      }catch(e){return {ok:false as const,error:problem(e)}}
-      finally{scratch.close()}
+      try{return await this.trial(await wire.download(source,head),wire.pub,head)}
+      catch(e){return {ok:false as const,error:problem(e)}}
     }
     const d1=await trial('pull'),r2=await trial('recover')
     const end=await wire.request('/head')
@@ -210,7 +242,7 @@ export class MemoryCloud{
       if(!Number.isSafeInteger(head.rev)||head.rev<st.rev) throw Error('conflict')
       if(mode==='pull'||mode==='recover'){
         if(!head.digest) throw Error('missing')
-        this.install(await wire.download(mode,head),st,head)
+        this.install(await wire.download(mode,head),{state:st,head})
       }else{
         const {data,generation}=this.transaction(()=>({data:JSON.stringify(this.snapshot()),generation:this.generation()}))
         const hash=sha(data)
@@ -222,8 +254,7 @@ export class MemoryCloud{
           this.mark(st,head,hash,generation)
         }else if(!head.rev||hash!==st.local){
           if(!head.rev&&!this.rooms().length) throw Error('scope')
-          const sealed=await wire.seal(data,head.rev+1)
-          const updated=await wire.upload(sealed,head.rev+1,()=>{
+          const updated=await this.progress.upload(wire,data,head.rev+1,()=>{
             const live=this.state()
             return !!live?.enabled&&live.pub===st.pub&&live.rev===st.rev&&this.generation()===generation
           })

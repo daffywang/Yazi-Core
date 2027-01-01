@@ -52,9 +52,16 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
   // Directory permits one paired room. A new grant always gets a new revision.
   let social:GroupSocial|undefined
   let arrival=0
-  // One adjacent follow-up may wait for QQ to accept the direct reply. Never
-  // replay an event or grant a later message permissions acquired while waiting.
-  let pending:{sender:string,grant:number,rule:number,at:number,stamp:number,seq:number,done:Promise<boolean>}|undefined
+  // Only the current speaker may queue two short, consecutive questions.
+  // Keep receipt IDs for deduplication, never a buffer of raw group chat.
+  type Batch={sender:string,grant:number,rule:number,at:number,stamp:number,seq:number,
+    ids:Set<string>,done:Promise<boolean>}
+  let pending:Batch|undefined
+  function settle(ticket:PromiseWithResolvers<boolean>|undefined,ok:boolean){
+    if(!ticket)return
+    ticket.resolve(ok)
+    if(pending?.done===ticket.promise)pending=undefined
+  }
   // Two independent, stateless cloud calls may overlap. Hand a released
   // slot directly to its next waiter. Local Ollama remains single-file.
   const waiters:Array<()=>void>=[]
@@ -147,7 +154,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const trace=(why:Reason)=>{
         if(grant&&!closed)try{access?.trace(grant.id,now,pathTaken,why,performance.now()-started)}catch{}
       }
-      const skip=(why:Reason)=>{trace(why);return 'ignored' as const}
+      let queued:PromiseWithResolvers<boolean>|undefined
+      const skip=(why:Reason)=>{settle(queued,false);trace(why);return 'ignored' as const}
       if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>90000)return skip('stale')
       if(!grant){
         if(group&&eventType!=='GROUP_AT_MESSAGE_CREATE'&&
@@ -164,21 +172,36 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(!rule.observed||now-rule.observed>10000) access?.observedGroup(grant.id,now)
       }
       const member=rule?.enabled===2
-      const seqAtReceipt=group?++arrival:0
       const before=pending
+      if(group&&before?.grant===grant.id&&before.ids.has(event.id)){
+        trace('duplicate')
+        return 'duplicate'
+      }
+      const seqAtReceipt=group?++arrival:0
+      let waited=0
       let conversationStamp=stamp
       if(group&&!group.mentioned&&member&&before&&before.grant===grant.id&&before.rule===rule.id&&
-        before.sender===group.sender&&before.seq+1===seqAtReceipt&&now-before.at<=15000&&stamp>=before.stamp&&
+        before.sender===group.sender&&before.seq+1===seqAtReceipt&&now>=before.at&&now-before.at<=15000&&stamp>=before.stamp&&text.length<=120&&
         !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
         !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&
         addressedByName(text)===undefined&&(currentReply(text)||wantsMore(text)||/^(?:那它|那他|那她|那这|那你|然后呢|再说说)/.test(text))){
         pathTaken='followup'
+        before.seq=seqAtReceipt
+        if(before.ids.size>=3)return skip('burstFull')
         const version=directory.policy(now)?.version
-        const wait=Promise.withResolvers<boolean>()
-        const timer=setTimeout(()=>wait.resolve(false),20000)
-        const delivered=await Promise.race([before.done,wait.promise])
+        const previous=before.done
+        queued=Promise.withResolvers<boolean>()
+        before.done=queued.promise
+        before.ids.add(event.id)
+        before.stamp=stamp
+        const wait=Promise.withResolvers<'timeout'>()
+        const timer=setTimeout(()=>wait.resolve('timeout'),20000)
+        const delivered=await Promise.race([previous,wait.promise])
         clearTimeout(timer)
-        if(closed||!delivered||arrival!==seqAtReceipt)return skip('prior')
+        waited=Math.round(performance.now()-started)
+        if(delivered==='timeout')return skip('waitTimeout')
+        if(closed||!delivered)return skip('prior')
+        if(arrival!==before.seq)return skip('switched')
         if(directory.lookup(kind,id)?.id!==grant.id||directory.groupRule(grant.id)?.id!==rule.id||
           version!==directory.policy(clock())?.version)return skip('changed')
         conversationStamp=clock()
@@ -331,10 +354,11 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       let seq=0
       if(!localTurn) try{seq=access?.receiving(grant.id,now)??0}catch{}
       let state:Delivery='failed'
-      const barrier=member&&group&&(direct||follow)&&!drawing&&!localTurn&&!event.photo&&!archive?
-        Promise.withResolvers<boolean>():undefined
-      if(barrier&&rule)pending={sender:event.sender,grant:grant.id,rule:rule.id,seq:seqAtReceipt,at:now,stamp,done:barrier.promise}
-      const timing={total:0,queue:0,local:0,gpt:0}
+      const barrier=queued??(member&&group&&(direct||follow)&&!drawing&&!localTurn&&!event.photo&&!archive?
+        Promise.withResolvers<boolean>():undefined)
+      if(!queued&&barrier&&rule)pending={sender:event.sender,grant:grant.id,rule:rule.id,
+        seq:seqAtReceipt,at:now,stamp,ids:new Set([event.id]),done:barrier.promise}
+      const timing={total:0,queue:waited,local:0,gpt:0}
       peer.active++
       try{
         const result=await timings.run(timing,async()=>dm?peer!.core.direct(dm,reply,cloud,command,media):
@@ -343,10 +367,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(result==='ignored'&&!note)explain(localTurn?'ambient':'guard')
         return result
       }finally{
-        if(barrier){
-          barrier.resolve(state==='sent'&&note!=='fallback')
-          if(pending?.done===barrier.promise)pending=undefined
-        }
+        settle(barrier,state==='sent'&&note!=='fallback')
         trace(state==='unknown'&&note==='fallback'?'unknown':note??state)
         timing.total=Math.round(performance.now()-started)
         if(seq&&!closed) try{access?.delivered(grant.id,seq,state,timing,clock())}catch{}

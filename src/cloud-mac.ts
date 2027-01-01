@@ -1,3 +1,7 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { readRecovery, writeRecovery } from './recovery-file.ts'
 import { themes } from './themes.ts'
 import { execFileSync } from 'node:child_process'
 import { client,newSecret } from './cloud-wire.ts'
@@ -22,10 +26,52 @@ export function cloudStatus(cloud:MemoryCloud){
   const saved=s?.at?' · 已同步版本 '+s.rev+' · '+new Date(s.at).toLocaleString():' · 尚无已验证的本机同步'
   console.log('语义回忆 · '+themes.length+' 组主题 · '+(cloud.graphReady()?'Vectorize 主题图已同步':'内置 Vectorize 主题图')+' · 人物关系随已保存的经历更新')
   console.log('Cloudflare 加密备份 · '+status+saved+(s?.error?' · '+(problems[s.error]??'待检查'):''))
+  const p=cloud.uploadStatus()
+  if(p)console.log('  备份版本 '+p.rev+' · 已确认 '+p.next+'/'+p.total+' 段 · '+
+    (p.resumable?'中断后可续传':'续传窗口已过，下次从头上传'))
   if(s?.enabled&&s.error==='pending') console.log('设备公钥 '+s.pub)
 }
-export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,running:boolean){
+function promptKey(){
+  const recovery=execFileSync('/usr/bin/osascript',['-e',
+    'text returned of (display dialog "在本机输入鸭仔恢复密钥，不要发给他人" default answer "" with hidden answer)'],
+    {encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
+  if(!recovery.startsWith('YZ2-')) throw Error('recovery')
+  return recovery.slice(4)
+}
+export const fileAction=(command:string)=>['--cloud-export','--cloud-check-file','--cloud-restore-file'].includes(command)
+function chooseRecovery(){
   try{
+    return execFileSync('/usr/bin/osascript',['-e','POSIX path of (choose file with prompt "选择鸭仔加密恢复文件")'],
+      {encoding:'utf8',stdio:['ignore','pipe','ignore']}).trimEnd()
+  }catch{throw Error('file')}
+}
+async function offline(command:string,cloud:MemoryCloud,keys:Keys,running:boolean,path?:string){
+  const restore=command==='--cloud-restore-file'
+  if(restore&&running)throw Error('locked')
+  const save=command==='--cloud-export'
+  const file=path||(save?join(homedir(),'Downloads','Yazi-Memory-'+randomUUID()+'.yazi'):chooseRecovery())
+  if(save){
+    const wire=useKey(keys,cloud)
+    const {payload}=await cloud.exportFile(wire)
+    writeRecovery(file,payload)
+    if(readRecovery(file)!==payload)throw Error('file')
+    console.log('已导出并核验加密恢复文件',file)
+    console.log('请将文件另存至独立介质，并把恢复密钥分开保管。文件不会随以后的记忆更正或删除而更新。')
+    return
+  }
+  const payload=readRecovery(file)
+  // A replacement Mac can verify and restore with the separately saved key.
+  // Never accept a recovery key in command-line arguments or log it.
+  const stored=keys.getPassword()
+  const wire=client(stored??promptKey())
+  const result=await cloud.checkFile(wire,payload,restore)
+  console.log(restore?'离线恢复完成，自动同步保持关闭。':'离线演练通过，未修改本机记忆。',
+    new Date(result.created).toLocaleString(),'· 自动记忆',result.notes,'条 · 手动记忆',result.manual,'条 · 角色档案',result.contacts,'个')
+  if(restore&&!stored)console.log('恢复密钥未写入钥匙串。如需重新连接云备份，请在云端可用后执行 --cloud-import。')
+}
+export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,running:boolean,path?:string){
+  try{
+    if(fileAction(command))return await offline(command,cloud,keys,running,path)
     if(command==='--cloud-off'){
       cloud.disable()
       console.log('已停止后续同步，原有云端密文和本机记忆保留。')
@@ -33,11 +79,7 @@ export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,ru
     }
     if(command==='--cloud-import'){
       if(running) throw Error('locked')
-      const recovery=execFileSync('/usr/bin/osascript',['-e',
-        'text returned of (display dialog "在本机输入鸭仔恢复密钥，不要发给他人" default answer "" with hidden answer)'],
-        {encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
-      if(!recovery.startsWith('YZ2-')) throw Error('recovery')
-      const key=recovery.slice(4)
+      const key=promptKey()
       const wire=client(key)
       const local=keys.getPassword()
       if(local&&local!==key||cloud.state()&&cloud.state()!.pub!==wire.pub) throw Error('keychain')

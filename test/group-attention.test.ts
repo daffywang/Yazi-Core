@@ -185,3 +185,50 @@ test('member mode waits for a successful first send before routing one consecuti
     }
   }
 })
+
+test('three quick questions keep receipt order and topic, duplicate and overflow do not cancel them',async t=>{
+  const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+  const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+  b.admin.setGroupSmart('social',b.now())
+  const first=b.post('鸭仔，帮我分析 Cloudflare')
+  await started.promise
+  b.advance(950)
+  const second=b.post('最大的竞争对手是谁？')
+  assert.equal(await b.post('最大的竞争对手是谁？','alice',{id:'2'}),'duplicate')
+  b.advance(250)
+  const third=b.post('为什么这么说？')
+  assert.equal(await b.post('你能再讲详细点吗？'),'ignored')
+  assert.equal(b.admin.recentChecks(2,b.now())[0].reason,'burstFull')
+  assert.equal(b.prompts.length,1)
+  reply.resolve('回答')
+  assert.deepEqual(await Promise.all([first,second,third]),['sent','sent','sent'])
+  assert.deepEqual(b.sent.map(s=>s.msgId),['1','2','4'])
+  assert.equal(b.prompts.length,3)
+  assert.match(b.prompts[2],/Cloudflare/)
+  assert.match(b.prompts[2],/竞争对手/)
+})
+
+test('a failed middle turn, interleaving member or revoked permission stops the queue',async t=>{
+  for(const change of ['delivery','speaker','policy']){
+    const started=Promise.withResolvers<void>(),wait=Promise.withResolvers<void>()
+    let n=0
+    const b=fixture(t,{answer:async()=>{
+      if(++n===2){started.resolve();await wait.promise}
+      return '好呀'
+    }})
+    b.admin.setGroupSmart('social',b.now())
+    const first=b.post('鸭仔，帮我分析一下微软')
+    const second=b.post('最大的竞争对手是谁？')
+    const third=b.post('为什么这么说？')
+    await started.promise
+    if(change==='delivery')b.fail(true)
+    if(change==='speaker')await b.post('我到了','bob')
+    if(change==='policy')b.admin.configure({mode:'manual'},b.now())
+    wait.resolve()
+    assert.equal(await first,'sent')
+    await second
+    assert.equal(await third,'ignored')
+    assert.equal(b.prompts.length,2)
+    assert.ok(b.admin.recentChecks(2,b.now()).some(r=>r.reason===(change==='speaker'?'switched':'prior')))
+  }
+})

@@ -265,3 +265,139 @@ test('restore rehearsal installs both copies independently, reporting a damaged 
   assert.deepEqual(d.list(),grants)
   assert.match(user.plan('我的自动记忆','q',now+10)!.run(),/长沙/)
 })
+
+async function bigDevice(t:TestContext){
+  const {mkdtempSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {randomBytes}=await import('node:crypto')
+  const folder=mkdtempSync(join(tmpdir(),'yazi-resume-'))
+  const path=join(folder,'access.sqlite')
+  const backend=setup(t)
+  let d=new Directory(path,'demo')
+  d.redeem('dm','direct',d.issue('dm',now),now)
+  d.cloud.attach(backend.wire.pub,true)
+  const sql=new DatabaseSync(path)
+  t.after(()=>{sql.close();d.close();rmSync(folder,{recursive:true,force:true})})
+  const text=randomBytes(950000).toString('base64url')
+  sql.prepare('INSERT INTO personal_notes(owner,body) VALUES(1,?)').run(text)
+  const slots:number[]=[]
+  let stop=true
+  const interrupted=client(backend.secret,async(u,opts)=>{
+    if(String(u).endsWith('/stage')){
+      const {slot}=JSON.parse(String(opts?.body))
+      slots.push(slot)
+      if(stop&&slot===1)throw Error('offline')
+    }
+    return backend.transport(u,opts)
+  })
+  return {...backend,d,sql,slots,interrupted,text,
+    restart(){d.close();d=new Directory(path,'demo');return d},
+    resume(){stop=false}}
+}
+
+test('restart resumes at the first unacknowledged part and preserves the prior cloud version',async t=>{
+  const b=await bigDevice(t)
+  await assert.rejects(b.d.cloud.sync(b.interrupted,'push'),/offline/)
+  assert.deepEqual(b.d.cloud.uploadStatus(),{rev:1,next:1,total:2,resumable:true})
+  assert.equal((await b.wire.request('/head')).rev,0)
+  assert.ok(!String(b.sql.prepare('SELECT sealed FROM backup_upload').get()?.sealed).includes(b.text.slice(0,60)))
+  b.d.trace(1,now,'dm','sent',42)
+  b.resume()
+  const d=b.restart()
+  await d.cloud.sync(b.interrupted,'push')
+  assert.deepEqual(b.slots,[0,1,1])
+  assert.equal(d.cloud.uploadStatus(),undefined)
+  assert.equal(await d.cloud.verify(b.wire),1)
+  assert.equal(b.sql.prepare('SELECT count(*) AS n FROM backup_cursor').get()?.n,0)
+})
+
+test('expired and corrupted batches restart from zero, disabled or edited batches are discarded',async t=>{
+  const b=await bigDevice(t)
+  for(const issue of ['expired','corrupt','disabled','edited']){
+    b.slots.length=0
+    await assert.rejects(b.d.cloud.sync(b.interrupted,'push'),/offline/)
+    assert.deepEqual(b.slots,[0,1],issue)
+    if(issue==='expired'){
+      b.sql.exec('UPDATE backup_upload SET started=0')
+      assert.equal(b.d.cloud.uploadStatus()?.resumable,false)
+    }
+    if(issue==='corrupt')b.sql.exec("UPDATE backup_upload SET sealed='damaged'")
+    if(issue==='disabled'){
+      b.d.cloud.disable()
+      assert.equal(b.d.cloud.uploadStatus(),undefined)
+      b.d.cloud.attach(b.wire.pub,true)
+    }
+    if(issue==='edited'){
+      b.sql.exec('DELETE FROM personal_notes')
+      assert.equal(b.d.cloud.uploadStatus(),undefined)
+    }
+  }
+  await b.d.cloud.sync(b.interrupted,'push')
+  assert.doesNotMatch(await b.wire.download('pull',await b.wire.request('/head')),new RegExp(b.text.slice(0,40)))
+})
+
+test('a missing commit acknowledgement never causes a new upload of delivered segments',async t=>{
+  const b=await bigDevice(t)
+  const lost=client(b.secret,async(u,opts)=>{
+    const result=await b.transport(u,opts)
+    if(String(u).endsWith('/commit'))throw Error('lost reply')
+    return result
+  })
+  await assert.rejects(b.d.cloud.sync(lost,'push'),/lost reply/)
+  assert.equal(b.d.cloud.uploadStatus()?.next,2)
+  const d=b.restart()
+  await d.cloud.sync(b.interrupted,'push')
+  assert.deepEqual(b.slots,[])
+  assert.equal(d.cloud.uploadStatus(),undefined)
+  assert.equal(await d.cloud.verify(b.wire),1)
+})
+
+test('an offline archive round-trips through a disposable database and fresh paired device without grants or cloud traffic',async t=>{
+  const {device,secret}=setup(t)
+  const wire=client(secret,async()=>{assert.fail('offline operation used transport')})
+  const d=device()
+  d.enableGPT(1,20,now)
+  d.configure({mode:'auto',group:2,unlimited:true},now)
+  d.roster().setup('Kit','F')
+  const intro=(who:string,role:string)=>/核对号 (\w+)/.exec(d.friend(2,who,true).plan('我是'+role,role,now)!.run())![1]
+  d.roster().confirm(intro('cat','师傅猫'),intro('frog','蛤蟆子'),now)
+  d.friend(1,'direct',false).observe('我们仨在大阪通天阁一起吃了炸虾串，保密','e',now,0)
+  d.personal.command(1,'长期记住：窗台上的白花','memo',now,false)
+  const before=d.cloud.state()
+  const {payload,report}=await d.cloud.exportFile(wire)
+  assert.deepEqual(d.cloud.state(),before)
+  assert.deepEqual([report.notes,report.manual,report.contacts],[1,1,2])
+  assert.doesNotMatch(payload,/白花|大阪|师傅猫|demo|direct|club|YZ2-/)
+  assert.match(await wire.openFile(payload),/"hidden":1/)
+  await assert.rejects(wire.open(payload,{rev:1,digest:sha(payload),updated:0}),/integrity/)
+  await assert.rejects(wire.openFile(await wire.seal('cloud',1)),/integrity/)
+  const fresh=new Directory(':memory:','demo')
+  t.after(()=>fresh.close())
+  for(const [kind,id] of [['group','club'],['dm','direct']] as const)fresh.redeem(kind,id,fresh.issue(kind,now),now)
+  await fresh.cloud.checkFile(wire,payload)
+  assert.equal(fresh.cloud.state(),undefined)
+  assert.equal(fresh.memoryCount(2),0)
+  await fresh.cloud.checkFile(wire,payload,true)
+  assert.equal(fresh.friend(1,'frog',true).verifiedRole(),'蛤蟆子')
+  assert.equal(fresh.friend(1,'cat',true).verifiedRole(),'师傅猫')
+  assert.match(fresh.friend(2,'direct',false).plan('查回忆 大阪','local',now)!.run(),/炸虾串/)
+  assert.match(fresh.personal.command(2,'我的长期记忆','read',now,false)!.answer!,/白花/)
+  assert.equal(fresh.policy(),undefined)
+  assert.equal(fresh.cloud.state()?.enabled,0)
+  assert.equal(fresh.cloud.state()?.rev,0)
+  await assert.rejects(fresh.cloud.checkFile(wire,payload,true),/occupied/)
+})
+
+test('wrong key, corrupted file, different pairing or an occupied device never destroy data',async t=>{
+  const {device,wire}=setup(t)
+  const d=device(),other=device(true,'other')
+  d.friend(1,'direct',false).observe('我们一起去了大阪','e',now,0)
+  const {payload}=await d.cloud.exportFile(wire)
+  await assert.rejects(d.cloud.checkFile(client(newSecret()),payload,true),/integrity/)
+  await assert.rejects(d.cloud.checkFile(wire,payload.slice(0,-4)+'xx"}',true),/integrity/)
+  await assert.rejects(other.cloud.checkFile(wire,payload,true),/scope/)
+  await assert.rejects(d.cloud.checkFile(wire,payload,true),/occupied/)
+  assert.equal(d.memoryCount(1),1)
+  assert.equal(other.memoryCount(2),0)
+})

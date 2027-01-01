@@ -1,6 +1,6 @@
 import {policyDigest} from './relay-auth.ts'
 import {openRelay,standbyURL,policyChanged,retireRelay,diagnose} from './qq-relay.ts'
-import { cloudCommand,cloudStatus,scheduleCloud } from './cloud-mac.ts'
+import { cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
 import { execFileSync, spawn } from 'node:child_process'
@@ -260,10 +260,14 @@ async function main(){
   }
   try{
     if(command==='--why'){
-      console.log('鸭仔 v2.4 · 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
+      console.log('鸭仔 v2.5 · 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
       for(const g of access.list()){
         const entries=access.recentChecks(g.id,Date.now())
-        console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',entries.length?'':'暂无记录')
+        const last=access.delivery(g.id)
+        const pending=last?.state==='pending'&&Date.now()-last.at<86400000
+        console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',entries.length||pending?'':'暂无记录')
+        if(pending)console.log(' ',new Date(last.at).toLocaleString(),'最近请求尚无发送结果 · 已过',
+          Math.max(0,Math.floor((Date.now()-last.at)/1000)),'秒')
         for(const e of entries)console.log(' ',new Date(e.at).toLocaleString(),paths[e.path],'·',reasons[e.reason],'·',e.ms+' ms')
       }
       console.log('等处理结束后再查。若没有对应记录，用 --status 检查连接、配对和群消息权限。自动接管另查 --standby-status。')
@@ -305,7 +309,8 @@ async function main(){
       const stop=scheduleCloud(access.cloud,memoryKeys)
       try{return await run(creds,access)}finally{await stop()}
     }
-    if(command?.startsWith('--cloud-')) return await cloudCommand(command,access.cloud,memoryKeys,running)
+    if(command==='--cloud-restore-file'&&access.relayed())throw Error('cloud:occupied')
+    if(command?.startsWith('--cloud-')) return await cloudCommand(command,access.cloud,memoryKeys,running,process.argv[3])
     if(command==='--forget'){
       await retireOld()
       if(access.cloud.state()?.at) console.log('仅清除本机配对。已停止云同步，已有加密快照和恢复密钥保留。')
@@ -431,7 +436,7 @@ async function main(){
       console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
     }
     console.log('鸭仔 v2.3 · 口语经历识别 · 分段备份与恢复演练')
-    console.log('鸭仔 v2.4 ·',access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
+    console.log('鸭仔 v2.5 ·',access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
@@ -458,7 +463,7 @@ async function main(){
       console.log('尚无配对。使用 '+script+'--invite-dm 或 --invite-group 生成一次性配对码。')
     }else console.log('以上配对无需重新绑定。')
   }finally{
-    if(!worker&&command!=='--status'&&command!=='--why'&&command!=='--standby-status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
+    if(!worker&&!fileAction(command)&&command!=='--status'&&command!=='--why'&&command!=='--standby-status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
     access.close()
   }
 }
