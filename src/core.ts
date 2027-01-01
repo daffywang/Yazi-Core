@@ -1,3 +1,5 @@
+import { labelRequest, type LocalTurn, type SocialCue } from './group-social.ts'
+import { agreementReply, agreementTopic } from './group-agreements.ts'
 import { commandText } from './personal.ts'
 import type { Photo } from './qq-image.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,7 +9,7 @@ import { InvalidReply } from './ollama.ts'
 import { GPTRouter, type Cloud } from './gpt-route.ts'
 
 type Turn={question:string,reply:string}
-export type ModelInput={question:string,facts:string[],history?:Turn[]}
+export type ModelInput={question:string,facts:string[],history?:Turn[],social?:SocialCue}
 export type Model=(input:ModelInput)=>Promise<string>
 export type Event=DirectEvent & {group:string,mentioned:boolean}
 export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
@@ -56,13 +58,13 @@ export class Core {
     return 'ok'
   }
 
-  async handle(input:Event,send:Reply,cloud?:Cloud,stillAddressed?:()=>boolean){
+  async handle(input:Event,send:Reply,cloud?:Cloud,stillAddressed?:()=>boolean,localTurn?:LocalTurn){
     const e={...input}
     if(this.cfg.peer!==undefined) return 'ignored'
     if(![e.bot,e.group,e.sender,e.id].every(valid)||e.bot!==this.cfg.bot||
       e.sender===e.bot||(e.mentioned!==true&&stillAddressed?.()!==true)||!this.cfg.groups.includes(e.group)||
       typeof e.text!=='string') return 'ignored'
-    return this.process(e,e.group,send,cloud,undefined,stillAddressed)
+    return this.process(e,e.group,send,cloud,undefined,stillAddressed,localTurn)
   }
 
   async direct(e:DirectEvent,send:Reply,cloud?:Cloud,command?:LocalCommand){
@@ -71,7 +73,7 @@ export class Core {
     return this.process({...e},e.sender,send,cloud,command)
   }
 
-  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud,command?:LocalCommand,stillAddressed?:()=>boolean){
+  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud,command?:LocalCommand,stillAddressed?:()=>boolean,localTurn?:LocalTurn){
     const scope=this.cfg.peer!==undefined?'c2c':'group'
     const room=key('qq',scope,this.cfg.role,e.bot,conversation)
     const user=key(room,e.sender)
@@ -85,6 +87,17 @@ export class Core {
       return state
     }
     const ping=scope==='c2c'&&!e.photo&&e.text.trim()==='测试连接'
+    if(localTurn){
+      if((this.pending&&!localTurn.control)||scope!=='group'||!stillAddressed) return finish('ignored')
+      let line:string|undefined
+      try{
+        if(!stillAddressed()) return finish('ignored')
+        line=await localTurn.answer(stillAddressed,this.cfg.model,()=>this.agreement(room,e.text))
+        if(!line||!stillAddressed()) return finish('ignored')
+      }catch{return finish('ignored')}
+      try{await send(line)}catch{return finish('unknown')}
+      return finish('sent')
+    }
     const rate=scope==='c2c'||cloud?.unlimited?'ok':this.limit(room,user)
     if(rate==='silent') return finish('limited')
     let answer='请求较多，请稍后再试。'
@@ -116,12 +129,19 @@ export class Core {
     return finish('sent')
   }
 
+  private agreement(room:string,text:string){
+    const topic=agreementTopic(text)
+    if(!topic) return
+    return agreementReply(topic,this.db.prepare('SELECT id,body FROM facts WHERE room=? ORDER BY id DESC LIMIT 10').all(room))
+  }
+
   private async answer(text:string,room:string,user:string,now:number,cloud?:Cloud,photo?:Photo,command?:LocalCommand){
     if(Date.now()-now>25000) return '请求已超时，请重试。'
     if(photo&&'error' in photo) return photo.error
     if(!text&&!photo) return '我没有收到文字或可识别的图片，请重新发送。'
     if(text.length>2000) return '请将问题缩短到 2000 字以内。'
     const dm=this.cfg.peer!==undefined
+    if(!dm&&labelRequest(text)) return '更改群称呼需要先开启群成员模式，再直接喊我或 @ 我。'
     // A member's private chat and their mentions in a group have distinct keys.
     const router=this.routers.get(user)??new GPTRouter()
     this.routers.delete(user)
@@ -133,6 +153,13 @@ export class Core {
     if(cloud){
       if(this.routers.size>=100) this.routers.delete(this.routers.keys().next().value!)
       this.routers.set(user,router)
+    }
+    if(!dm&&!photo&&cloud?.mode==='auto'&&agreementTopic(text)){
+      const found=this.agreement(room,text)
+      if(found||/我们|咱们|这周|群里|约好|下次|群约定/.test(text)){
+        this.routers.delete(user)
+        return found??'本群还没有相关约定。'
+      }
     }
     const reply=await router.respond(text,cloud,now,photo?.url)
     if(reply!==undefined) return reply

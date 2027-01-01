@@ -1,3 +1,4 @@
+import type { Role } from './group-social.ts'
 import { Personal } from './personal.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
@@ -35,6 +36,11 @@ export class Directory {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         grant_id INTEGER NOT NULL UNIQUE REFERENCES grants(id) ON DELETE CASCADE,
         enabled INTEGER NOT NULL, since INTEGER NOT NULL, observed INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS group_labels (
+        grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+        member TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('师傅猫','蛤蟆子','爷爷鸭','爸爸鸭')),
+        PRIMARY KEY (grant_id,member)
       );
       CREATE TABLE IF NOT EXISTS delivery (
         grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
@@ -93,20 +99,46 @@ export class Directory {
     return this.db.prepare(`SELECT d.at,d.state FROM delivery d JOIN grants g ON d.grant_id=g.id
       WHERE g.app=? AND g.id=?`).get(this.app,id) as {at:number,state:Delivery}|undefined
   }
-  setGroupSmart(enabled:boolean,now=Date.now()){
+  setGroupSmart(enabled:boolean|'social',now=Date.now()){
+    const mode=enabled==='social'?2:Number(enabled)
     const group=this.list().find(g=>g.kind==='group')
     if(!group) throw Error('no paired group')
-    if(this.groupRule(group.id)?.enabled===Number(enabled)) return
-    this.db.prepare('INSERT OR REPLACE INTO group_rules(grant_id,enabled,since) VALUES (?,?,?)')
-      .run(group.id,Number(enabled),now)
+    const current=this.groupRule(group.id)
+    if(current?.enabled===mode) return
+    this.db.prepare('INSERT OR REPLACE INTO group_rules(grant_id,enabled,since,observed) VALUES (?,?,?,?)')
+      .run(group.id,mode,now,mode&&current?.enabled?current.observed:null)
   }
   groupRule(id:number){
     return this.db.prepare(`SELECT r.id,r.enabled,r.since,r.observed FROM group_rules r
       JOIN grants g ON g.id=r.grant_id WHERE g.id=? AND g.kind='group' AND g.app=?`)
       .get(id,this.app) as {id:number,enabled:number,since:number,observed:number|null}|undefined
   }
+  // Bind only the authenticated event author within this paired room. No
+  // nickname matching, cross-window joins, or delegation of permissions.
+  groupLabels(id:number,revision:number,sender:string){
+    const member=hash(this.app,'group-label',String(id),sender)
+    const permitted=()=>{const r=this.groupRule(id);return r?.id===revision&&r.enabled===2}
+    return {
+      read:()=>{
+        if(!permitted()) return
+        return this.db.prepare('SELECT role FROM group_labels WHERE grant_id=? AND member=?').get(id,member)?.role as Role|undefined
+      },
+      change:(role?:Role)=>{
+        this.db.exec('BEGIN IMMEDIATE')
+        try{
+          if(!permitted()) return false
+          if(role) this.db.prepare('INSERT OR REPLACE INTO group_labels VALUES(?,?,?)').run(id,member,role)
+          else this.db.prepare('DELETE FROM group_labels WHERE grant_id=? AND member=?').run(id,member)
+          this.db.exec('COMMIT')
+          return true
+        }finally{
+          if(this.db.isTransaction) this.db.exec('ROLLBACK')
+        }
+      }
+    }
+  }
   observedGroup(id:number,now:number){
-    this.db.prepare(`UPDATE group_rules SET observed=? WHERE grant_id=? AND enabled=1
+    this.db.prepare(`UPDATE group_rules SET observed=? WHERE grant_id=? AND enabled IN (1,2)
       AND (observed IS NULL OR observed<?) AND EXISTS(SELECT 1 FROM grants WHERE app=? AND id=?)`)
       .run(now,id,now-10000,this.app,id)
   }

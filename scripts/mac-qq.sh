@@ -3,13 +3,13 @@ set -euo pipefail
 umask 077
 action=${1:-}
 usage() {
-  echo '用法：bash scripts/mac-qq.sh [--dm|--both|--online|--status|--stop|--invite-dm|--invite-group|--revoke 编号|--gpt-group 群编号|--gpt-on 私聊编号 24小时次数|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-smart|--group-at|--gpt-ungroup|--relink|--forget]'
+  echo '用法：bash scripts/mac-qq.sh [--dm|--both|--online|--status|--stop|--invite-dm|--invite-group|--revoke 编号|--gpt-group 群编号|--gpt-on 私聊编号 24小时次数|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-test|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget]'
   exit 2
 }
 case "$action" in
   --gpt-on) [[ $# -eq 3 && "${2:-}" =~ ^[1-9][0-9]*$ && "${3:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
   --revoke|--gpt-group) [[ $# -eq 2 && "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
-  ''|--dm|--both|--online|--status|--stop|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
+  ''|--dm|--both|--online|--status|--stop|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-test|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
   *) usage ;;
 esac
 cd "$(dirname "$0")/.."
@@ -29,7 +29,7 @@ fi
 if loaded; then
   case "$action" in
     --online) set -- --status; action=--status ;;
-    --status|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-smart|--group-at|--gpt-ungroup) ;;
+    --status|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-test|--group-social|--group-smart|--group-at|--gpt-ungroup) ;;
     *) echo '鸭仔后台已运行。请先用 bash scripts/mac-qq.sh --stop 停止。'; exit 1 ;;
   esac
 fi
@@ -83,7 +83,8 @@ if ! node_ready; then
 fi
 echo "已就绪 · Node.js $(node -v) · npm $(npm -v)"
 case "$action" in
-  --status|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-smart|--group-at|--gpt-ungroup|--forget) exec node src/qq-online.ts "$@" ;;
+  --group-test) exec node src/group-check.ts ;;
+  --status|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--group-social|--group-smart|--group-at|--gpt-ungroup|--forget) exec node src/qq-online.ts "$@" ;;
 esac
 if ! command -v ollama >/dev/null; then
   echo '请安装并打开 Ollama，完成首次设置，再重新启动脚本。'

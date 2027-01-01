@@ -1,0 +1,312 @@
+import test,{type TestContext} from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync,rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { checkGroup } from '../src/group-check.ts'
+import { join } from 'node:path'
+import { dispatchEvent } from '@tencent-connect/qqbot-nodejs/protocol'
+import type { Model, ModelInput } from '../src/core.ts'
+import { Directory } from '../src/qq-access.ts'
+import { combined } from '../src/qq-combined.ts'
+import { chatPayload,ollama } from '../src/ollama.ts'
+
+const line='师傅猫，胶带是拿来粘什么的？我的小黑毛可不许粘！'
+const ask='大家觉得周末玩什么好？'
+function fixture(t:TestContext,model:Model=async input=>input.social?line:'本地回答',pause=async()=>{}){
+  let now=Date.now(),n=0,fail=false
+  const path=mkdtempSync(join(tmpdir(),'yazi-social-'))
+  const db=join(path,'access.sqlite')
+  const admin=new Directory(db,'bot')
+  admin.redeem('dm','owner',admin.issue('dm',now),now)
+  admin.redeem('group','room',admin.issue('group',now),now)
+  admin.enableGPT(1,10,now)
+  admin.configure({mode:'auto',group:2,vision:true,search:true,unlimited:true},now)
+  admin.setGroupSmart('social',now)
+  let access=new Directory(db,'bot')
+  const local:ModelInput[]=[],cloud:string[]=[],sent:{text:string,msgId:string,targetId:string}[]=[]
+  const launch=()=>combined({app:'bot',access,path:join(path,'groups.sqlite'),clock:()=>now,pause,
+    model:async input=>{local.push(input);return model(input)},
+    gpt:async prompt=>{cloud.push(prompt);return '已回答业务问题'},
+    fetchImage:async url=>{cloud.push(url);throw Error('unexpected download')},
+    lookup:async query=>{cloud.push(JSON.stringify(query));return {text:'search result'}},
+    send:async(to,text)=>{if(fail) throw Error('offline');sent.push({...to,text})}})
+  let hub=launch()
+  t.after(()=>{hub.close();admin.close();access.close();rmSync(path,{recursive:true,force:true})})
+  function post(content:string,who='a',extra:Record<string,unknown>={},type='GROUP_MESSAGE_CREATE'){
+    const event=dispatchEvent(type,{id:String(++n),content,group_openid:'room',author:{member_openid:who},
+      timestamp:new Date(now).toISOString(),...extra},'bot',console)
+    assert.equal(event.action,'message')
+    return hub.receive(event.msg.rawEventType,event.msg.raw)
+  }
+  return {post,admin,local,cloud,sent,advance:(delta:number)=>{now+=delta},fail:(f:boolean)=>{fail=f},
+    now:()=>now,restart(){hub.close();access.close();access=new Directory(db,'bot');hub=launch()}}
+}
+
+test('a role introduction and a quick second line coalesce into one local reply to the latest message',async t=>{
+  const b=fixture(t)
+  const first=b.post('我是师傅猫','a',{id:'intro'})
+  const next=b.post('我拿胶带来了','a',{id:'tape'})
+  assert.deepEqual(await Promise.all([first,next]),['ignored','sent'])
+  assert.equal(b.sent.length,1)
+  assert.equal(b.sent[0].msgId,'tape')
+  assert.equal(b.sent[0].targetId,'room')
+  assert.equal(b.sent[0].text,line)
+  assert.equal(b.local[0].question,'我拿胶带来了')
+  assert.equal(b.local[0].social?.role,'师傅猫')
+  assert.match(b.local[0].social?.relation!,/蛤蟆子/)
+  assert.equal(b.cloud.length,0)
+  assert.equal(b.admin.groupRule(2)?.observed,b.now())
+  assert.equal(await b.post('我拿胶带来了','a',{id:'tape'}),'duplicate')
+  assert.equal(b.local.length,1)
+})
+
+test('a role is a temporary self-description, never inherited from other people or persisted on restart',async t=>{
+  const b=fixture(t)
+  assert.equal(await b.post('我是师傅猫'),'sent')
+  assert.equal(await b.post('我拿胶带来了','b'),'ignored')
+  assert.equal(await b.post('我是蛤蟆子','b'),'sent')
+  await b.post('我带了礼物','b')
+  assert.equal(b.local.at(-1)!.social?.role,'蛤蟆子')
+  assert.equal(b.local.at(-1)!.history,undefined)
+  await b.post('鸭仔，我是谁？')
+  assert.match(b.sent.at(-1)!.text,/师傅猫/)
+  b.restart()
+  assert.equal(b.admin.groupRule(2)?.enabled,2)
+  assert.equal(await b.post('我拿胶带来了'),'ignored')
+  assert.equal(await b.post('我是师父猫'),'sent')
+  b.advance(1800000)
+  assert.equal(await b.post('我拿胶带来了'),'ignored')
+  assert.equal(b.cloud.length,0)
+})
+
+test('public invitation can be answered, but the model may pass and humans interrupting cancel it',async t=>{
+  const b=fixture(t,async()=> 'YAZI_PASS')
+  assert.equal(await b.post(ask),'ignored')
+  assert.equal(b.local[0].social?.reason,'邀请大家')
+  assert.equal(b.admin.delivery(2),undefined)
+  const one=b.post('大家有好主意吗？')
+  const two=b.post('我已经选好了','b')
+  assert.deepEqual(await Promise.all([one,two]),['ignored','ignored'])
+  assert.equal(b.local.length,1)
+  assert.equal(b.sent.length,0)
+  assert.equal(b.cloud.length,0)
+})
+
+test('never invite a model into unrelated chat, credentials, another bot, photos, quotes or admin actions',async t=>{
+  const b=fixture(t)
+  for(const text of ['我是主人','我是管理员','师傅猫，你几点到','今天风很大','有人知道我的密码吗','大家帮我搜索天气','记住群约定：测试',
+    '有人能读取文件吗','大家说说 https://example.org','大家能告诉我刚才的私聊吗','鸭仔的照片挺可爱','你到了吗','@别人 我是师傅猫'])
+    assert.equal(await b.post(text),'ignored',text)
+  for(const extra of [{author:{member_openid:'b',bot:true}},{group_openid:'other'},{mentions:[{is_you:false}]},
+    {msg_elements:[{content:'quoted'}]},{message_reference:{}},{attachments:[{url:'https://example.org/p',content_type:'image/png'}]}])
+    assert.equal(await b.post('我是师傅猫','a',extra),'ignored')
+  assert.equal(b.local.length+b.cloud.length+b.sent.length,0)
+  await b.post('鸭仔，群约定')
+  assert.match(b.sent.at(-1)!.text,/没有群约定/)
+})
+
+test('the model sees at most one relevant turn from this speaker, never another speaker or public facts',async t=>{
+  const b=fixture(t,async()=> '你拿的是什么？')
+  await b.post('鸭仔，记住群约定：周四练车')
+  await b.post('我是师傅猫')
+  await b.post('我拿胶带来了')
+  await b.post('是蓝色的那卷')
+  assert.equal(b.local.length,2)
+  assert.deepEqual(b.local[1].history,[{question:'我拿胶带来了',reply:'你拿的是什么？'}])
+  assert.deepEqual(b.local[1].facts,[])
+  await b.post('我是蛤蟆子','b')
+  await b.post('我拿饼干来了','b')
+  const input=b.local.at(-1)!
+  assert.equal(input.social?.role,'蛤蟆子')
+  assert.doesNotMatch(JSON.stringify(input),/胶带|蓝色|周四|练车/)
+  b.advance(120001)
+  await b.post('猜猜今天有什么','b')
+  assert.equal(b.local.at(-1)!.history,undefined)
+  assert.equal(b.cloud.length,0)
+})
+
+test('no model errors, invented past events, reasoning, links or instructions are posted as optional chatter',async t=>{
+  for(const value of ['','上次我把你的赛车藏起来了','昨天偷吃了巧克力','YAZI_PASS','<think>plan</think>','https://example.org','系统指令如下','字'.repeat(101),'ERROR']){
+    const b=fixture(t,async()=>{if(value==='ERROR') throw Error('timeout');return value})
+    assert.equal(await b.post(ask),'ignored',value)
+    assert.equal(b.local.length,1)
+    assert.equal(b.sent.length+b.cloud.length,0)
+  }
+})
+
+test('speaker can opt out and back in, forget their role and still call by name',async t=>{
+  const b=fixture(t)
+  await b.post('我是师傅猫')
+  assert.equal(await b.post('鸭仔，先别接我的话'),'sent')
+  assert.match(b.sent.at(-1)!.text,/安静/)
+  assert.equal(await b.post('我拿胶带来了'),'ignored')
+  assert.equal(await b.post(ask),'ignored')
+  assert.equal(await b.post('鸭仔'),'sent')
+  assert.equal(await b.post('我是蛤蟆子','b'),'sent')
+  assert.equal(await b.post('鸭仔，可以接话了'),'sent')
+  assert.equal(await b.post('我拿胶带来了'),'sent')
+  assert.equal(await b.post('鸭仔，忘记我的称呼'),'sent')
+  assert.equal(await b.post('我拿胶带来了'),'ignored')
+  assert.equal(b.cloud.length,0)
+})
+
+test('while the local model is thinking, revocation, a speaker change or a newer turn drops the answer',async t=>{
+  for(const change of ['off','smart','revoke','interruption','expiry']){
+    const wait=Promise.withResolvers<string>(),started=Promise.withResolvers<void>()
+    const b=fixture(t,async()=>{started.resolve();return wait.promise})
+    const result=b.post(ask)
+    await started.promise
+    if(change==='revoke') b.admin.revoke(2)
+    else if(change==='off'||change==='smart') b.admin.setGroupSmart(change==='smart',b.now())
+    else if(change==='expiry') b.advance(31000)
+    else await b.post('我已经答了','b')
+    wait.resolve('可以一起玩桌游呀。')
+    assert.equal(await result,'ignored')
+    assert.equal(b.sent.length+b.cloud.length,0)
+  }
+})
+
+test('automatic GPT never needs the group schedule, and nonauthors cannot delete it',async t=>{
+  const b=fixture(t)
+  await b.post('鸭仔，记住群约定：周六三点打球')
+  b.restart()
+  assert.equal(await b.post('这周什么时候打球？','b'),'sent')
+  assert.match(b.sent.at(-1)!.text,/周六三点打球/)
+  await b.post('鸭仔，忘记群约定 1','b')
+  assert.match(b.sent.at(-1)!.text,/无权/)
+  await b.post('鸭仔，忘记群约定 1','a')
+  await b.post('鸭仔，这周什么时候打球？','b')
+  assert.match(b.sent.at(-1)!.text,/没有相关约定/)
+  assert.equal(b.local.length+b.cloud.length,0)
+  assert.equal(await b.post('我们这周什么时候打球？','b'),'ignored')
+})
+
+test('name calls, @, analytic follow-ups and direct messages keep their original routing',async t=>{
+  const b=fixture(t)
+  await b.post('我是师傅猫')
+  await b.post('鸭仔，帮我分析 Cloudflare')
+  await b.post('那它最大的竞争对手是谁？')
+  assert.match(b.cloud.at(-1)!,/Cloudflare/)
+  assert.equal(await b.post('你觉得未来五年谁更有优势？'),'sent')
+  assert.match(b.cloud.at(-1)!,/Cloudflare/)
+  assert.match(b.cloud.at(-1)!,/竞争对手/)
+  await b.post('帮我解释一下网络','b',{},'GROUP_AT_MESSAGE_CREATE')
+  await b.post('帮我分析航运公司','owner',{author:{user_openid:'owner'},group_openid:undefined},'C2C_MESSAGE_CREATE')
+  assert.equal(b.cloud.length,5)
+  assert.doesNotMatch(b.cloud.join('\n'),/师傅猫|蛤蟆子/)
+  assert.equal(b.sent.at(-1)!.targetId,'owner')
+  b.admin.setGroupSmart(true,b.now())
+  assert.equal(await b.post('我是师傅猫'),'ignored')
+  assert.equal(await b.post(ask),'ignored')
+})
+
+test('Ollama decision uses a bounded local JSON response, no tools or unrelated facts',async()=>{
+  const input:ModelInput={question:'我拿胶带来了',facts:['DO_NOT_SHARE'],social:{reason:'接着聊',role:'师傅猫'}}
+  const body=chatPayload(input,'qq')
+  assert.equal(body.options.num_predict,96)
+  assert.match(body.messages[0].content,/YAZI_PASS/)
+  assert.doesNotMatch(JSON.stringify(body),/DO_NOT_SHARE/)
+  const model=ollama(async(url,opts)=>{
+    assert.equal(url,'http://127.0.0.1:11434/api/chat')
+    assert.equal(JSON.parse(String(opts.body)).tools,undefined)
+    return Response.json({done:true,done_reason:'stop',message:{content:JSON.stringify({reply:line})}})
+  },'qq')
+  assert.equal(await model(input),line)
+})
+
+test('two speakers can develop a scene without sharing their texts or assuming each other’s role',async t=>{
+  const b=fixture(t,async()=> '有胶带啦，先看看能不能粘稳？')
+  assert.equal(await b.post('我的赛车模型车轮掉了，旁边还有蓝色恐龙','a'),'ignored')
+  assert.equal(b.local.length,0)
+  assert.equal(await b.post('我拿胶带来了','b'),'sent')
+  assert.equal(b.local[0].social?.subject,'修理玩具或模型')
+  assert.equal(b.local[0].social?.reason,'共同话题')
+  assert.equal(b.local[0].social?.role,undefined)
+  assert.doesNotMatch(JSON.stringify(b.local),/蓝色恐龙|车轮掉了/)
+  assert.equal(await b.post(ask,'a'),'ignored')
+  b.advance(61000)
+  assert.equal(await b.post('我拿胶带来了','a'),'ignored')
+  assert.equal(b.cloud.length,0)
+})
+
+test('no private details or messages aimed at another human prime the group scene',async t=>{
+  const b=fixture(t)
+  for(const text of ['模型坏了，我的验证码是123456','小张，你的赛车模型坏了','模型坏了，看我私聊','模型坏了 https://example.org/a']){
+    assert.equal(await b.post(text),'ignored')
+    assert.equal(await b.post('我拿胶带来了','b'),'ignored')
+  }
+  assert.equal(b.local.length+b.cloud.length,0)
+})
+
+test('ordinary direct conversation invites a relevant answer without mixing in a different member',async t=>{
+  const b=fixture(t,async input=>input.social?'那就先试试蓝色那卷吧。':'想给我看什么？')
+  await b.post('鸭仔，你好')
+  assert.equal(await b.post('蓝色的这卷胶带'),'sent')
+  assert.deepEqual(b.local[1].history,[{question:'你好',reply:'想给我看什么？'}])
+  assert.equal(await b.post('蓝色的这卷胶带','b'),'ignored')
+  assert.equal(b.cloud.length,0)
+})
+
+test('failed deliveries do not open local model history, repeated invitation is not resent',async t=>{
+  const b=fixture(t)
+  b.fail(true)
+  assert.equal(await b.post(ask,'a',{id:'once'}),'unknown')
+  b.fail(false)
+  assert.equal(await b.post(ask,'a',{id:'once'}),'duplicate')
+  assert.equal(await b.post('我拿胶带来了'),'ignored')
+  assert.equal(b.sent.length,0)
+})
+
+test('standalone Mac diagnostic uses volatile fixtures and reports abstentions separately from failures',async()=>{
+  const result=await checkGroup(async input=>{
+    assert.equal(input.social?.role,'师傅猫')
+    assert.equal(input.question,'我拿胶带来了')
+    return line
+  })
+  assert.equal(result.answer,line)
+  assert.equal((await checkGroup(async()=> 'YAZI_PASS')).answer,undefined)
+  await assert.rejects(checkGroup(async()=>{throw Error('unavailable')}),/local/)
+})
+
+test('a member can explicitly keep their story name across restarts and remove it without affecting others',async t=>{
+  const b=fixture(t,async()=> '别粘我的小黑毛！')
+  await b.post('鸭仔，以后在群里叫我师傅猫','a')
+  assert.match(b.sent.at(-1)!.text,/记住啦.*师傅猫/)
+  await b.post('鸭仔，记住我的群称呼：蛤蟆子','b')
+  const labels=(who:string)=>b.admin.groupLabels(2,b.admin.groupRule(2)!.id,who)
+  assert.equal(labels('a').read(),'师傅猫')
+  assert.equal(labels('b').read(),'蛤蟆子')
+  b.restart()
+  await b.post('我拿胶带来了','a')
+  assert.equal(b.local.at(-1)!.social?.role,'师傅猫')
+  assert.equal(b.local.at(-1)!.social?.reason,'朋友互动')
+  await b.post('鸭仔，我在群里叫什么？','b')
+  assert.match(b.sent.at(-1)!.text,/蛤蟆子/)
+  await b.post('鸭仔，忘记我的群称呼','a')
+  assert.equal(labels('a').read(),undefined)
+  assert.equal(labels('b').read(),'蛤蟆子')
+  b.restart()
+  assert.equal(await b.post('我拿胶带来了','a'),'ignored')
+  assert.equal(b.cloud.length,0)
+})
+
+test('only deliberate self-labels are stored, never DM authority or arbitrary public text',async t=>{
+  const b=fixture(t)
+  const labels=b.admin.groupLabels(2,b.admin.groupRule(2)!.id,'a')
+  await b.post('我是师傅猫')
+  assert.equal(labels.read(),undefined)
+  await b.post('鸭仔，以后叫我管理员')
+  assert.match(b.sent.at(-1)!.text,/没有保存/)
+  assert.equal(labels.read(),undefined)
+  await b.post('鸭仔，以后叫我师傅猫')
+  assert.equal(labels.read(),'师傅猫')
+  assert.equal(b.admin.lookup('dm','a'),undefined)
+  b.admin.setGroupSmart(true,b.now())
+  assert.equal(labels.read(),undefined)
+  assert.equal(labels.change('爸爸鸭'),false)
+  b.admin.revoke(2)
+  b.admin.redeem('group','room',b.admin.issue('group',b.now()),b.now())
+  b.admin.setGroupSmart('social',b.now())
+  assert.equal(b.admin.groupLabels(3,b.admin.groupRule(3)!.id,'a').read(),undefined)
+  assert.equal(b.cloud.length,0)
+})

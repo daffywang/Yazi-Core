@@ -100,7 +100,8 @@ function invite(access:Directory,kind:Kind){
 function showGroup(access:Directory,id:number){
   const rule=access.groupRule(id)
   if(!rule?.enabled) return console.log('  仅响应群内 @鸭仔。')
-  console.log('  群聊智能接话已开启 · @、喊鸭仔、同一成员 2 分钟内追问')
+  console.log(rule.enabled===2?'  群成员模式已开启 · 本机 Qwen 判断接话 · 角色称呼仅在本群临时有效':
+    '  群聊智能接话已开启 · @、喊鸭仔、同一成员 2 分钟内追问')
   console.log(rule.observed?'  最近收到普通群消息 '+new Date(rule.observed).toLocaleString():
     '  尚未检测到普通群消息。请群主在手机 QQ 检查鸭仔是否可接收全部群消息。')
 }
@@ -150,10 +151,11 @@ async function main(){
       console.log('已清除本机 QQ 授权、配对和未用邀请码。群约定仍保留。')
       return
     }
-    if(command==='--group-smart'||command==='--group-at'){
-      access.setGroupSmart(command==='--group-smart')
+    if(command==='--group-smart'||command==='--group-at'||command==='--group-social'){
+      access.setGroupSmart(command==='--group-social'?'social':command==='--group-smart')
       const group=access.list().find(g=>g.kind==='group')!
       showGroup(access,group.id)
+      if(command==='--group-social') console.log('请告知群成员。部分未点名的短消息会交给本机模型判断。群聊接话不查网、不发给 GPT。点名和已有问答的追问仍沿用原有权限。')
       if(command==='--group-smart') console.log('请告知群成员。只有被选中回复的消息才按当前设置调用模型或搜索。')
       return
     }

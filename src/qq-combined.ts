@@ -1,3 +1,4 @@
+import { GroupSocial } from './group-social.ts'
 import { GroupAttention } from './group-attention.ts'
 import { evaluate, type forecast } from './watch.ts'
 import { downloadQQImage, PhotoError, type ImageBytes } from './qq-image.ts'
@@ -9,7 +10,7 @@ import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
 import { Directory, deliveryLabels, type Delivery, type Kind } from './qq-access.ts'
 
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -17,6 +18,7 @@ function sharedModel(model:Model,clock:()=>number):Model{
   let tail=Promise.resolve()
   let pending=0
   return async input=>{
+    if(input.social&&pending) throw Error('skip optional turn')
     if(pending>=10) throw Error('model busy')
     const queued=clock()
     pending++
@@ -29,12 +31,14 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup,weather,fetchImage=downloadQQImage}:Options){
+export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lookup,weather,fetchImage=downloadQQImage}:Options){
   const directory=access??new Directory(':memory:',app)
   const run=sharedModel(model,clock)
   type Peer={core:Core,attention:GroupAttention,active:number,removed:boolean}
   const peers=new Map<number,Peer>()
   let closed=false
+  // Directory permits one paired room. A new grant always gets a new revision.
+  let social:GroupSocial|undefined
   // OpenClaw model run --local needs exclusive use of the shared profile.
   let gptTail=Promise.resolve()
 
@@ -72,7 +76,9 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup,w
     if(!peer.active) peer.core.close()
   }
   function prune(){
-    const valid=new Set(directory.list().map(g=>g.id))
+    const grants=directory.list()
+    if(!grants.some(g=>g.kind==='group')) social=undefined
+    const valid=new Set(grants.map(g=>g.id))
     for(const [id,peer] of peers) if(!valid.has(id)) drop(id,peer)
   }
 
@@ -84,6 +90,7 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup,w
     },
     close(){
       closed=true
+      social=undefined
       for(const [id,peer] of peers) drop(id,peer)
       if(!access) directory.close()
     },
@@ -116,15 +123,22 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup,w
       let peer=peers.get(grant.id)
       const attention=peer?.attention??new GroupAttention()
       const reason=group&&!group.mentioned&&rule?attention.select(group,data,now,stamp,rule.id):undefined
-      if(group&&!group.mentioned&&!reason) return 'ignored'
-      const selected=()=>!reason||(!closed&&directory.groupRule(grant.id)?.id===rule?.id)
+      if(group){
+        if(rule?.enabled!==2) social=undefined
+        else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
+      }
+      const localTurn=group&&social&&rule?social.offer(group,data,now,stamp,
+        group.mentioned||reason==='name',reason==='followup',directory.groupLabels(grant.id,rule.id,group.sender)):undefined
+      if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn)) return 'ignored'
+      const selected=()=>!(reason||localTurn)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
+        (!localTurn||clock()-stamp<=30000))
       if(!peer){
         const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run})
         peer={core,attention,active:0,removed:false}
         peers.set(grant.id,peer)
       }
       // Snapshot permission at receipt. A queued message cannot inherit a later grant.
-      const policy=access&&gpt?access.policy(now):undefined
+      const policy=!localTurn&&access&&gpt?access.policy(now):undefined
       let forwarded=false
       const reserve=(service:'gpt'|'search',step?:'summary')=>{
         if(!policy||closed||!selected()||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
@@ -173,17 +187,26 @@ export function combined({app,model,path,send,clock=Date.now,access,gpt,lookup,w
           throw Error('expired reply')
         if(forwarded&&directory.policy(clock())?.version!==policy?.version)
           throw Error('GPT permission changed')
+        if(localTurn) seq=access?.receiving(grant.id,clock())??0
         await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
-        if(group&&rule?.enabled&&!closed&&selected())
-          attention.answered(group.sender,clock(),rule.id,group.text,answer)
+        if(group&&rule?.enabled&&!closed&&selected()){
+          if(localTurn){
+            attention.forget(group.sender)
+            localTurn.sent?.(answer,clock())
+          }else{
+            attention.answered(group.sender,clock(),rule.id,group.text,answer)
+            if(social?.revision===rule.id) social.answered(group,answer,clock())
+          }
+        }
         if(ack&&!closed&&dm&&access) access.personal.markRead(grant.id,ack)
       }
       let seq=0
-      try{seq=access?.receiving(grant.id,now)??0}catch{}
+      if(!localTurn) try{seq=access?.receiving(grant.id,now)??0}catch{}
       let state:Delivery='failed'
       peer.active++
       try{
-        const result=await (dm?peer.core.direct(dm,reply,cloud,command):peer.core.handle(group!,reply,cloud,reason?selected:undefined))
+        const result=dm?await peer.core.direct(dm,reply,cloud,command):
+          await peer.core.handle(group!,reply,cloud,reason||localTurn?selected:undefined,localTurn)
         if(Object.hasOwn(deliveryLabels,result)) state=result as Delivery
         return result
       }finally{
