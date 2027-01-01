@@ -1,5 +1,5 @@
 import {policyDigest} from './relay-auth.ts'
-import {openRelay,standbyURL,policyChanged,retireRelay} from './qq-relay.ts'
+import {openRelay,standbyURL,policyChanged,retireRelay,diagnose} from './qq-relay.ts'
 import { cloudCommand,cloudStatus,scheduleCloud } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
@@ -215,9 +215,11 @@ async function main(){
     if(!res.ok) throw Error('standby-status')
     const state=await res.json()
     if(state.service!=='yazi-qq-standby') throw Error('standby-status')
-    if(state.automatic)console.log('已配置自动接管，Mac 连接情况以本机 --status 为准。')
-    console.log(state.configured?'云端文字服务已配置。请在 QQ 验证回调和回复。':'云端文字服务可用，尚未配置 QQ 回调凭据。')
-    return
+    console.log('QQ 备用服务 v'+state.version+' · '+(state.configured?'已配置':'未配置 QQ 回调凭据'))
+    if(!state.automatic){
+      console.log(state.configured?'使用手动模式，请在 QQ 验证回调和回复。':'尚未启用自动接管。Mac 直连不受影响。')
+      return
+    }
   }
   if(command==='--cast-install'){
     sheets.install(process.argv[3],process.stdin.isTTY?chooseCast:undefined)
@@ -256,6 +258,10 @@ async function main(){
     console.log(ok?'已停用旧接管配置并清空云端短期对话。':'未能确认停用旧接管配置。请在 QQ 停止回调，并从备用 Worker 移除两个 Secret。')
   }
   try{
+    if(command==='--standby-status'){
+      for(const line of await diagnose(creds,access))console.log(line)
+      return
+    }
     if(command==='--handoff-off'){
       if(running)throw Error('running')
       if(access.relayed())await retireOld()
@@ -413,13 +419,16 @@ async function main(){
       for(let i=0;i<30&&readState()!=='online';i++) await sleep(500)
       console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
     }
-    console.log('鸭仔 v2.2 · 人物关系随已保存的经历更新')
+    console.log('鸭仔 v2.3 · 口语经历识别 · 分段备份与恢复演练')
     console.log(access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
       if(g.kind==='group') showGroup(access,g.id)
-      console.log('  自动记忆 · 已保存',access.memoryCount(g.id),'条 · 本机长期保存 · 不限条数')
+      const summary=access.memorySummary(g.id)
+      console.log('  自动记忆 · 已保存',summary.total,'条 · 本机长期保存 · 不限条数')
+      console.log('  经历 '+summary.events+' · 偏好 '+summary.preferences+' · 话题 '+summary.topics+
+        (summary.latest?' · 最近保存 '+new Date(summary.latest).toLocaleString():' · 可发「我的记忆状态」检查个人开关'))
       const last=access.delivery(g.id)
       if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
       const timing=access.timing(g.id)
@@ -436,7 +445,7 @@ async function main(){
       console.log('尚无配对。使用 '+script+'--invite-dm 或 --invite-group 生成一次性配对码。')
     }else console.log('以上配对无需重新绑定。')
   }finally{
-    if(!worker&&command!=='--status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
+    if(!worker&&command!=='--status'&&command!=='--standby-status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
     access.close()
   }
 }
@@ -444,6 +453,7 @@ async function main(){
 const errors:Record<string,string>={
   handoff:'自动接管未连通。请确认已配置最新授权、同一 QQ 机器人密钥且平台回调验证已通过。未启动直连。',
   'standby-config':'请先停止 QQ 后台，在本机交互式终端中操作。',
+  'handoff-identity':'本机和云端的授权或时钟不一致，请检查系统时间及接管配置。',
   'standby-status':'云端备用服务暂时无法核验。',
   'cast missing':'没有找到角色包。请先下载 Yazi-Cast-v1.7.zip，或在 --cast-install 后指定文件的完整路径。',
   'cast permission':'终端无法读取角色包。请检查下载目录的访问权限，或选择你能读取的副本。',

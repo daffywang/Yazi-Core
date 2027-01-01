@@ -1,3 +1,4 @@
+import { stage,commit,readPart,cleanReplaced,removed,sweep } from './segments.mjs'
 import { themes, vocabulary } from '../src/themes.ts'
 
 const cap=8*1024*1024, chunk=240000
@@ -23,12 +24,12 @@ async function body(req){
 
 async function handle(req,env){
   const url=new URL(req.url),path=url.pathname
-  if(path==='/health'&&req.method==='GET') return answer({service:'yazi-memory',version:2})
-  if(req.method!=='POST'||url.search||!['/head','/push','/pull','/recover','/graph','/purge'].includes(path)) return error(404)
+  if(path==='/health'&&req.method==='GET') return answer({service:'yazi-memory',version:2,transfer:'2.3'})
+  if(req.method!=='POST'||url.search||!['/head','/push','/pull','/recover','/graph','/purge','/stage','/commit','/part'].includes(path)) return error(404)
   const pub=req.headers.get('x-yazi-key')??'',stamp=req.headers.get('x-yazi-time')??'',signature=req.headers.get('x-yazi-signature')??''
   if(!pattern.test(pub)||!/^\d{13}$/.test(stamp)||Math.abs(Date.now()-Number(stamp))>90000||!/^[a-zA-Z0-9_-]{86}$/.test(signature)) return error(401)
   const payload=await body(req)
-  if(path!=='/push'&&path!=='/purge'&&payload!=='') return error(400)
+  if(!['/push','/purge','/stage','/commit','/part'].includes(path)&&payload!=='') return error(400)
   const key=await crypto.subtle.importKey('raw',un64(pub),{name:'Ed25519'},false,['verify'])
   const msg=['yazi-v2',path,stamp,await digest(payload)].join('\n')
   if(!await crypto.subtle.verify('Ed25519',key,un64(signature),bytes(msg))) return error(401)
@@ -36,6 +37,9 @@ async function handle(req,env){
   const head=await db.prepare('SELECT rev,digest,updated FROM vaults WHERE pub=?').bind(pub).first()
   if(!head) return error(403)
   if(path==='/head') return answer(head)
+  if(path==='/stage')return stage(env,pub,head,JSON.parse(payload),digest,answer,error)
+  if(path==='/commit')return commit(env,pub,head,JSON.parse(payload),digest,answer,error,objectName)
+  if(path==='/part')return readPart(env,pub,head,JSON.parse(payload),digest,answer,error)
   if(path==='/graph'){
     const edition=req.headers.get('x-yazi-vocabulary')??'v20a'
     if(edition==='v20a'){
@@ -51,10 +55,10 @@ async function handle(req,env){
     if(JSON.parse(payload).rev!==head.rev) return error(409)
     const cleared=await db.batch([
       db.prepare("UPDATE vaults SET rev=rev+1,digest='',updated=? WHERE pub=? AND rev=?").bind(Date.now(),pub,head.rev),
-      db.prepare('DELETE FROM blocks WHERE pub=? AND rev<=?').bind(pub,head.rev)
+      db.prepare('DELETE FROM blocks WHERE pub=? AND rev<=?').bind(pub,head.rev),removed(db,pub,head.rev)
     ])
     if(!cleared[0].meta.changes) return error(409)
-    if(head.digest) await env.BACKUPS.delete(objectName(pub,head.digest))
+    await cleanReplaced(env,pub,head,objectName)
     return answer({rev:head.rev+1})
   }
   if(path==='/push'){
@@ -72,9 +76,10 @@ async function handle(req,env){
         .bind(at/chunk,payload.slice(at,at+chunk),pub,next,hash))
     }
     statements.push(db.prepare('DELETE FROM blocks WHERE pub=? AND rev<?').bind(pub,next))
+    statements.push(removed(db,pub,head.rev))
     const result=await db.batch(statements)
     if(!result[0].meta.changes) return error(409)
-    if(head.digest) await env.BACKUPS.delete(objectName(pub,head.digest))
+    await cleanReplaced(env,pub,head,objectName)
     return answer({rev:next,digest:hash,updated:now})
   }
   if(!head.digest) return error(404)
@@ -87,6 +92,7 @@ async function handle(req,env){
     sealed=res.results.map(r=>r.data).join('')
   }
   if(!sealed||await digest(sealed)!==head.digest) return error(503)
+  if(sealed.startsWith('{"format":"split23",')&&req.headers.get('x-yazi-transfer')!=='23')return error(413)
   return answer({head,sealed})
 }
 
@@ -135,6 +141,7 @@ export async function maintain(env){
     const head=await env.DB.prepare('SELECT digest FROM vaults WHERE pub=?').bind(pub).first()
     if(head&&hash!==head.digest) await env.BACKUPS.delete(item.key)
   }
+  await sweep(env)
   await save(env,'heartbeat',{ok:true})
 }
 export default {

@@ -142,6 +142,13 @@ export class Directory {
     return Number(this.db.prepare(`SELECT count(*) AS count FROM friend_notes n
       JOIN grants g ON g.id=n.grant_id WHERE g.id=? AND g.app=?`).get(id,this.app)?.count??0)
   }
+  memorySummary(id:number){
+    return this.db.prepare(`SELECT count(*) AS total,count(*) FILTER (WHERE n.kind='经历') AS events,
+      count(*) FILTER (WHERE n.kind IN ('喜欢','不喜欢')) AS preferences,
+      count(*) FILTER (WHERE n.kind='话题') AS topics,max(n.at) AS latest FROM friend_notes n
+      JOIN grants g ON g.id=n.grant_id WHERE g.id=? AND g.app=?`).get(id,this.app) as
+      {total:number,events:number,preferences:number,topics:number,latest:number|null}
+  }
   delivery(id:number){
     return this.db.prepare(`SELECT d.at,d.state FROM delivery d JOIN grants g ON d.grant_id=g.id
       WHERE g.app=? AND g.id=?`).get(this.app,id) as {at:number,state:Delivery}|undefined

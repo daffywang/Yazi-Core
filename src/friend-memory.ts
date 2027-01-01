@@ -1,3 +1,4 @@
+import {trimReaction} from './episode.ts'
 import { bondQuestion, bondReply, followThrough } from './bond.ts'
 import { initStory, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext } from './story.ts'
 import { initTopics, tagNote, relationship, tradition, association, rememberSuggestion } from './associations.ts'
@@ -143,7 +144,8 @@ export class Friend{
     })
   }
   observe(line:string,event:string,now:number,revision:number){
-    const plain=clean(line)
+    if(line.length>120)return
+    const plain=trimReaction(clean(line))
     const confidential=!this.group&&privateSuffix.test(plain)
     const detail=extract(confidential?plain.replace(privateSuffix,''):plain)
     if(!detail) return
@@ -284,6 +286,16 @@ export class Friend{
       return this.db.prepare('DELETE FROM friend_notes WHERE grant_id=? AND member=? AND id=?').run(...this.scope,id).changes?'已忘记这条自动记忆。':'没有找到这条自动记忆。'
     })
     const q=line.replace(/\s+/g,'').replace(/[呀吗呢啊？?！!。~～ ]+$/,'')
+    if(/^(?:我的记忆状态|自动记忆状态|我的记忆统计|你记了我多少件事|你记住了我多少件事|为什么没记住)$/.test(q)){
+      const status=()=>{
+        const rows=this.db.prepare('SELECT kind,count(*) AS n FROM friend_notes WHERE grant_id=? AND member=? GROUP BY kind').all(...this.scope)
+        const count=(kind:string)=>Number(rows.find(r=>r.kind===kind)?.n??0)
+        const summary='这个窗口里，你有 '+count('经历')+' 条经历、'+(count('喜欢')+count('不喜欢'))+' 条偏好和 '+count('话题')+' 个话题。'
+        return summary+(this.profile()?.paused?'自动记忆已暂停。发「开启自动记忆」可恢复。':
+          '自动记忆已开启。直接告诉我一件你做过的事，等我回复后发「我的自动记忆」查看。提问、计划和未接话的消息不会自动存为经历。')
+      }
+      return {kind:'recall',run:status}
+    }
     if(/^(?:那|你(?:还)?记得|还记得|知道|你知道|你认识)?我(?:在群里)?(?:是谁|叫什么(?:名字)?|的名字|是你(?:的)?谁)?$/.test(q)&&q!=='我'){
       const name=this.name(),alias=this.mine()
       if(!name) return local('还没确认你的称呼呢，可以告诉我「我叫小林」。')

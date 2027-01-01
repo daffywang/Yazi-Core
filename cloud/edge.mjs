@@ -19,6 +19,11 @@ export class QQCoordinator extends DurableObject {
   async validated(){
     await this.ctx.storage.put('callback',true)
   }
+  async health(){
+    const flags=await this.ctx.storage.get(['callback','revoked'])
+    return {callback:!!flags.get('callback'),revoked:!!flags.get('revoked'),
+      connected:this.ctx.getWebSockets('mac').some(ws=>ws.readyState===1)}
+  }
   async fetch(req){
     if(!this.policy||req.headers.get('Upgrade')?.toLowerCase()!=='websocket'||!await this.ctx.storage.get('callback'))
       return new Response('callback required',{status:409})

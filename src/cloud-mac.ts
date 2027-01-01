@@ -61,6 +61,17 @@ export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,ru
       console.log('设备公钥 '+wire.pub)
       console.log('只登记上面的公钥。请另行使用 --cloud-key 保存恢复密钥。云端只接收加密快照。')
     }
+    if(command==='--cloud-drill'){
+      const {rev,d1,r2}=await cloud.drill(wire)
+      console.log('版本 '+rev+' 恢复演练 · 独立内存数据库 · 本机和云端资料未改动')
+      const report=(name:string,result:typeof d1)=>console.log(name+' · '+(result.ok?
+        '恢复通过 · 自动记忆 '+result.notes+' 条 · 手动记忆 '+result.manual+' 条 · 角色档案 '+result.contacts+' 个':
+        '演练失败 · '+problems[result.error]))
+      report('D1',d1)
+      report('R2',r2)
+      if(!d1.ok||!r2.ok)process.exitCode=1
+      return
+    }
     if(command==='--cloud-verify'){
       const rev=await cloud.verify(wire)
       console.log('已分别从 D1、R2 取回并解密版本 '+rev+'，均与本机记忆一致。未修改数据。')

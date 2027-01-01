@@ -81,3 +81,10 @@ test('emotion and food preferences belong to Yazi, with no invented allergies or
   assert.equal(responseStyle('别人说我今天输了'),undefined)
   assert.match(chatPayload({question:'我今天比赛输了',facts:[]},'qq').messages[0].content,/感受/)
 })
+
+test('conversational episodes keep a real first-person subject and reject plans, hearsay and secrets',()=>{
+  for(const line of ['那天在通天阁，咱仨一起吃了炸虾串🍤','我昨天跟师傅猫一起在无锡过了圣诞节，真开心','还记得那次咱仨在大阪通天阁吃了炸虾串，太好吃了！🍤','我跟你说，昨天我跟师傅猫一起去吃了火锅，好开心！','我还记得上次我们在无锡一起过了圣诞节🎄','对了，上周六我和你去蓝鲸馆玩了捉迷藏','昨天我们三个在大阪合影了，真好看✨','我们一起拍了大头贴，然后吃了蛋糕，又去逛了夜市','师傅猫和我昨天去吃了芝士蛋糕，真开心','我终于在赛道刷了个人最好成绩🏁']){
+    assert.equal(extract(clean(line))?.kind,'经历',line)
+  }
+  for(const line of ['还记得那次我们一起去大阪了吗？','哈哈，我朋友昨天在大阪吃了炸虾串','师傅猫说我们一起去了大阪','我听朋友说我们昨天吃了火锅','我们明年一起去大阪吧','我们昨天没能吃到火锅，太遗憾了','我们好像一起去了上海','昨天我们去吃了火锅，别记录','我和师傅猫去医院了😢','我昨天买了药💊','我刚刚去查了银行卡','昨天我们在蓝鲸馆玩了捉迷藏，帮我转告他','我和你去吃了火锅，密码123456','我梦到我们在大阪吃了炸虾串','我们一起去了美国，别记住这件事'])assert.equal(extract(clean(line)),undefined,line)
+})

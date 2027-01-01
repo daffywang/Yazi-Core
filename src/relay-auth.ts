@@ -25,3 +25,6 @@ export function authenticate(secret:string,p:Policy,token:string,now=Date.now())
 // A revocation proof cannot open a relay. It remains usable after a local
 // pairing is removed and contains neither the former peer nor its nickname.
 export const retirement=(digest:string)=>({appId:'revoke-v22',dm:digest})
+
+// Domain-separated, read-only proof. It cannot claim or retire a connection.
+export const inspection=(digest:string)=>({appId:'inspect-v23',dm:digest})

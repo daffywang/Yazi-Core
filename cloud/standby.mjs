@@ -1,4 +1,4 @@
-import { authenticate,policyDigest,retirement } from '../src/relay-auth.ts'
+import { authenticate,policyDigest,retirement,inspection } from '../src/relay-auth.ts'
 // Dedicated, opt-in QQ transport. No binding to the memory service or its data.
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import { Buffer } from 'node:buffer'
@@ -104,7 +104,7 @@ export async function deliver(env,p,msg,transport,sessions,revoked=()=>false){
     response='刚才这段云端对话已清空。'
   }
   try{response??=await compose(env,msg,history,()=>{remember=true})}catch{response='Nie～我在呢，云端模型暂时没接上。'}
-  const post=(url,obj,headers={})=>transport(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
+  const post=(url,obj,headers={})=>transport(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(6500),
     headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(obj)})
   if(revoked())return 'denied'
   const auth=await post('https://bots.qq.com/app/getAppAccessToken',{appId:p.appId,clientSecret:env.QQ_APP_SECRET})
@@ -122,18 +122,29 @@ export async function handle(req,env,ctx,transport=fetch){
   const url=new URL(req.url)
   const p=configuration(env)
   const room=p?.auto&&env.HUB?env.HUB.getByName(hash('router',p.appId,p.route)):undefined
-  if(req.method==='GET'&&url.pathname==='/health') return json({service:'yazi-qq-standby',version:'2.2',configured:!!p,automatic:!!room})
+  if(req.method==='GET'&&url.pathname==='/health') return json({service:'yazi-qq-standby',version:'2.3',configured:!!p,automatic:!!room})
   if(p?.auto&&!room)return json({},503)
+  const inspect=url.pathname==='/inspect'&&req.method==='POST'
   const retire=url.pathname==='/retire'&&req.method==='POST'
   const socket=['/relay','/probe'].includes(url.pathname)&&req.method==='GET'&&req.headers.get('upgrade')?.toLowerCase()==='websocket'
-  if(room&&(retire||socket)&&!url.search){
+  if(room&&(inspect||retire||socket)&&!url.search){
     const [protocol,wire,...extra]=(req.headers.get('sec-websocket-protocol')??'').split(/,\s*/)
-    const token=retire?req.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1]:wire
-    if(!token||(!retire&&(protocol!=='yazi22'||extra.length))||
-       !authenticate(env.QQ_APP_SECRET,retire?retirement(policyDigest(p)):p,token))return json({},401)
+    const token=(retire||inspect)?req.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1]:wire
+    if(!token||(!retire&&!inspect&&(protocol!=='yazi22'||extra.length))||
+       !authenticate(env.QQ_APP_SECRET,retire?retirement(policyDigest(p)):inspect?inspection(policyDigest(p)):p,token))return json({},401)
     const claim=await env.RECEIPTS.prepare("INSERT OR IGNORE INTO receipts VALUES(?,?,?,'link')")
       .bind(hash('proof',token),hash('link',p.appId),Date.now()).run()
     if(!claim.meta.changes)return json({},409)
+    if(inspect){
+      const recent=async group=>{
+        const last=await env.RECEIPTS.prepare('SELECT at,state FROM receipts WHERE id=? AND at>?')
+          .bind(hash('status23',p.route,group),Date.now()-86400000).first()
+        if(!last)return null
+        const [outcome,ms]=last.state.split(':')
+        return {at:last.at,outcome,ms:Number(ms)}
+      }
+      return json({...await room.health(),dm:await recent(false),group:await recent(true)})
+    }
     if(retire){await room.revoke();return new Response(null,{status:204})}
     return room.fetch(req)
   }
@@ -165,12 +176,22 @@ export async function handle(req,env,ctx,transport=fetch){
   if(frame?.op!==0) return ack()
   const msg=incoming(p,frame)
   if(!msg) return ack()
+  const start=Date.now()
   const accepted=await env.RECEIPTS.prepare("INSERT OR IGNORE INTO receipts VALUES(?,?,?,'accepted')")
     .bind(msg.digest,msg.bucket,Date.now()).run()
   if(accepted.meta.changes){
     const work=room?room.dispatch(msg,{body:raw.toString('utf8'),time,signature}):deliver(env,p,msg,transport)
-    ctx.waitUntil(work.catch(()=>'unknown').then(state=>
-      env.RECEIPTS.prepare('UPDATE receipts SET state=? WHERE id=?').bind(state,msg.digest).run()))
+    ctx.waitUntil(work.catch(()=>'unknown').then(async state=>{
+      const elapsed=Math.max(0,Date.now()-start)
+      await env.RECEIPTS.prepare('UPDATE receipts SET state=? WHERE id=?').bind(state,msg.digest).run()
+      if(room){
+        // No message text or sender identifier in the diagnostic record.
+        await env.RECEIPTS.prepare(`INSERT INTO receipts VALUES(?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET at=excluded.at,state=excluded.state
+          WHERE excluded.at>=receipts.at`).bind(hash('status23',p.route,msg.group),
+            hash('diagnostics',p.appId),start,state+':'+elapsed).run()
+      }
+    }))
   }
   return ack()
 }

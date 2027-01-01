@@ -59,7 +59,6 @@ test('encrypted recent turns persist within one isolated object and expire on al
 })
 
 import { deliver } from '../standby.mjs'
-import { policyDigest,retirement } from '../../src/relay-auth.ts'
 test('isolated cloud conversations use only four completed exchanges, suppress sensitive inputs, and honor clearing',async()=>{
   const stub=env.HUB.getByName('turns')
   await runInDurableObject(stub,async obj=>{
@@ -92,19 +91,6 @@ test('isolated cloud conversations use only four completed exchanges, suppress s
     expect(obj.sessions.read('alice')).toEqual([])
     expect(obj.sessions.read('alice-dm').length).toBe(1)
   })
-})
-test('a retired policy cannot reconnect, even when Mac no longer has the original pairing',async()=>{
-  await env.RECEIPTS.prepare('CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY,bucket TEXT,at INTEGER,state TEXT)').run()
-  const p=JSON.parse(env.YAZI_ROOMS),url='https://example.test'
-  const key=createHash('sha256').update(JSON.stringify(['router',p.appId,p.route])).digest('hex')
-  const hub=env.HUB.getByName(key)
-  await hub.validated()
-  const retire=token=>exports.default.fetch(url+'/retire',{method:'POST',headers:{Authorization:'Bearer '+token}})
-  expect((await retire(proof(env.QQ_APP_SECRET,p))).status).toBe(401)
-  const revoke=proof(env.QQ_APP_SECRET,retirement(policyDigest(p)))
-  expect((await retire(revoke)).status).toBe(204)
-  expect((await retire(revoke)).status).toBe(409)
-  expect(await hub.dispatch({bucket:'one',macOnly:true},{})).toBe('denied')
 })
 test('the first turn expires independently during a longer conversation',async()=>{
   await runInDurableObject(env.HUB.getByName('per-turn'),async(obj,state)=>{

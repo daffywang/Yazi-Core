@@ -120,3 +120,25 @@ test('missing coordination binding cannot silently fall back to an independent Q
   const result=await handle(req,{QQ_APP_SECRET:randomBytes(22).toString('hex'),YAZI_ROOMS:JSON.stringify(p)},{})
   assert.equal(result.status,503)
 })
+
+test('Mac diagnostics use their own proof and distinguish handoff from a successful cloud send',async t=>{
+  const {diagnose}=await import('../src/qq-relay.ts')
+  const {inspection}=await import('../src/relay-auth.ts')
+  const a=new Directory(':memory:','bot')
+  t.after(()=>a.close())
+  a.redeem('dm','owner',a.issue('dm'),Date.now())
+  a.enableGPT(1,20)
+  const cred={appId:'bot',appSecret:randomBytes(18).toString('hex')}
+  const output=await diagnose(cred,a,async(url,opt)=>{
+    const proof=new Headers(opt?.headers).get('Authorization')!.slice(7)
+    const p=a.standbyPolicy('bot')
+    assert.match(String(url),/\/inspect$/)
+    assert.equal(authenticate(cred.appSecret,p,proof),false)
+    assert.equal(authenticate(cred.appSecret,inspection(policyDigest(p)),proof),true)
+    return Response.json({callback:true,connected:true,revoked:false,
+      dm:{at:Date.now(),outcome:'mac',ms:98},group:{at:Date.now(),outcome:'sent',ms:1200}})
+  })
+  assert.match(output[2],/交给 Mac.*98 ms/)
+  assert.match(output[3],/云端回复已获 QQ 接受.*1200 ms/)
+  assert.equal(a.relayed(),false)
+})

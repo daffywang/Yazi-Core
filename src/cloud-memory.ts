@@ -146,14 +146,44 @@ export class MemoryCloud{
     const head:Head=await wire.request('/head')
     if(!head.digest) throw Error('missing')
     if(head.rev!==st.rev) throw Error('conflict')
-    for(const path of ['/pull','/recover']){
-      const copy=await wire.request(path)
-      if(copy.head.rev!==head.rev||copy.head.digest!==head.digest) throw Error('conflict')
-      if(sha(await wire.open(copy.sealed,head))!==st.local) throw Error('integrity')
+    for(const path of ['pull','recover'] as const){
+      if(sha(await wire.download(path,head))!==st.local) throw Error('integrity')
     }
     const current=this.transaction(()=>sha(JSON.stringify(this.snapshot())))
     if(current!==st.local||this.state()?.rev!==head.rev) throw Error('changed')
     return head.rev
+  }
+  // Exercise the actual installer on independent, disposable databases. Only
+  // hashed room identities are copied across, never keys, grants or settings.
+  async drill(wire:Wire){
+    const st=this.state()
+    if(!st||st.pub!==wire.pub)throw Error('keychain')
+    const head:Head=await wire.request('/head')
+    if(!head.digest)throw Error('missing')
+    if(head.rev<st.rev)throw Error('conflict')
+    const {Directory}=await import('./qq-access.ts')
+    const rooms=this.rooms()
+    const trial=async(source:'pull'|'recover')=>{
+      const scratch=new Directory(':memory:','empty-drill')
+      try{
+        const db=scratch.cloud.db
+        const target=new MemoryCloud(db,this.app)
+        for(const room of rooms)db.prepare('INSERT INTO grants(app,kind,peer,created) VALUES(?,?,?,?)')
+          .run(this.app,room.kind,room.peer,Date.now())
+        target.attach(wire.pub,false)
+        const data=await wire.download(source,head)
+        target.install(data,target.state()!,head)
+        if(db.prepare('PRAGMA quick_check').get()?.quick_check!=='ok'||db.prepare('PRAGMA foreign_key_check').get())
+          throw Error('integrity')
+        const count=(table:'friend_notes'|'personal_notes'|'group_cast')=>Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)
+        return {ok:true as const,notes:count('friend_notes'),manual:count('personal_notes'),contacts:count('group_cast')}
+      }catch(e){return {ok:false as const,error:problem(e)}}
+      finally{scratch.close()}
+    }
+    const d1=await trial('pull'),r2=await trial('recover')
+    const end=await wire.request('/head')
+    if(end.rev!==head.rev||end.digest!==head.digest)throw Error('conflict')
+    return {rev:head.rev,d1,r2}
   }
   async erase(wire:Wire){
     const st=this.state()
@@ -180,9 +210,7 @@ export class MemoryCloud{
       if(!Number.isSafeInteger(head.rev)||head.rev<st.rev) throw Error('conflict')
       if(mode==='pull'||mode==='recover'){
         if(!head.digest) throw Error('missing')
-        const remote=await wire.request('/'+mode)
-        if(remote.head.rev!==head.rev||remote.head.digest!==head.digest) throw Error('conflict')
-        this.install(await wire.open(remote.sealed,head),st,head)
+        this.install(await wire.download(mode,head),st,head)
       }else{
         const {data,generation}=this.transaction(()=>({data:JSON.stringify(this.snapshot()),generation:this.generation()}))
         const hash=sha(data)
@@ -190,15 +218,15 @@ export class MemoryCloud{
           // An interrupted commit may already have succeeded. Adopt it only
           // after checking that the exact encrypted snapshot is ours.
           if(!head.digest) throw Error('conflict')
-          const remote=await wire.request('/pull')
-          if(sha(await wire.open(remote.sealed,head))!==hash) throw Error('conflict')
+          if(sha(await wire.download('pull',head))!==hash) throw Error('conflict')
           this.mark(st,head,hash,generation)
         }else if(!head.rev||hash!==st.local){
           if(!head.rev&&!this.rooms().length) throw Error('scope')
           const sealed=await wire.seal(data,head.rev+1)
-          if(!this.state()?.enabled||this.generation()!==generation) throw Error('changed')
-          const updated=await wire.request('/push',sealed)
-          if(updated.rev!==head.rev+1||updated.digest!==sha(sealed)) throw Error('integrity')
+          const updated=await wire.upload(sealed,head.rev+1,()=>{
+            const live=this.state()
+            return !!live?.enabled&&live.pub===st.pub&&live.rev===st.rev&&this.generation()===generation
+          })
           this.mark(st,updated,hash,generation)
         }else this.mark(st,head,hash,generation)
       }

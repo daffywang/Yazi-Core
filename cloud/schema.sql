@@ -16,3 +16,14 @@ CREATE TABLE IF NOT EXISTS service (
   data TEXT NOT NULL,
   updated INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS segments (
+  pub TEXT NOT NULL REFERENCES vaults(pub) ON DELETE CASCADE,
+  rev INTEGER NOT NULL,
+  batch TEXT NOT NULL,
+  slot INTEGER NOT NULL,
+  hash TEXT NOT NULL,
+  data TEXT NOT NULL,
+  staged INTEGER NOT NULL,
+  PRIMARY KEY(pub,rev,batch,slot)
+);
+CREATE INDEX IF NOT EXISTS segment_age ON segments(staged);

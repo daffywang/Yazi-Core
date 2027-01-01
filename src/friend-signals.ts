@@ -1,3 +1,4 @@
+import {episode,uncertain,trimReaction} from './episode.ts'
 import { sensitive } from './gpt-route.ts'
 
 export const cast={
@@ -32,7 +33,9 @@ export type Detail={kind:'喜欢'|'不喜欢'|'经历'|'话题',subject:string,b
 // Restrict automatic notes to simple, first-person assertions and factual topics.
 // Do not save answers, others' words, speculation, quoted text or arbitrary chat.
 export function extract(line:string):Detail|undefined{
-  if(line.length>72||sensitive.test(line)||privateOrCommand.test(line)||
+  if(line.length>100||sensitive.test(line)||privateOrCommand.test(line))return
+  line=trimReaction(line)
+  if(line.length>72||
     /[“”"‘’'「」『』；;。？?：:]|吗|是不是|有没有|什么|怎么|谁|哪里|哪儿|可能|假如|假设|比如|如果|要是|想象|计划|准备|打算|明天|下周|下次|答应|也许|以后要|将来|等我|会不会|要去|不准|但我|别告诉|保密|我妈|我爸|我家|药|疫苗|病|受伤|治疗|银行卡|账户|账号|贷款|物业费|学号|存款|投资|股票|工资|薪水|收入|签证|航班号|订单|车牌|监控|转告|消息|告诉别人|不是真的|据说|听说|没有|没去|没吃|没带|没拿|别记|不要记|不想|并非|本来|曾经喜欢|以前喜欢|或者|其实不是|骗你|开玩笑/.test(line)) return
   const pref=/^我(?:现在|以后|其实|已经|一直)?(?:很|特别|最|也|挺)?(不再喜欢|不喜欢|喜欢|偏爱|爱吃|不爱吃|喜欢吃|不吃|讨厌)(?:吃)?\s*([\p{Script=Han}a-zA-Z0-9][\p{Script=Han}a-zA-Z0-9 +.-]{0,19}?)(?:了)?$/u.exec(line)
   if(pref){
@@ -43,6 +46,11 @@ export function extract(line:string):Detail|undefined{
   }
   const topic=/^(?:请)?(?:帮我)?(?:分析|解释|介绍|聊聊|聊一下|讲讲|查查|查询)(?:一下)?\s*([A-Za-z\p{Script=Han}][A-Za-z\p{Script=Han}0-9 .+-]{1,24})$/u.exec(line)
   if(topic) return {kind:'话题',subject:topic[1],body:'聊过'+topic[1]}
+  if(uncertain.test(line))return
+  return simpleEvent(line)??episode(line)
+}
+
+function simpleEvent(line:string):Detail|undefined{
   if(!/^[\p{Script=Han}a-zA-Z0-9 .+，,-]{4,56}$/u.test(line)) return
   const parts=line.split(/[，,] */)
   if(parts.length>2||parts.length===2&&!/^(?:还|又|然后|顺便)?(?:吃|喝|跑|玩|看|去|拿|赢|拍|带|买|做|画|发现|收获|学会|完成|修好|找到了).{1,18}$/.test(parts[1])) return

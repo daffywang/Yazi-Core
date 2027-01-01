@@ -32,9 +32,9 @@ function setup(t:TestContext){
     },
     BACKUPS:{
       put:(key:string,value:string)=>objects.set(key,value),
-      delete:(key:string)=>objects.delete(key),
+      delete:(keys:string|string[])=>[keys].flat().forEach(key=>objects.delete(key)),
       get:(key:string)=>{const data=objects.get(key);return data&&{text:()=>data,size:data.length}},
-      list:()=>({objects:[...objects.keys()].map(key=>({key,uploaded:new Date(0)}))})
+      list:({prefix}:{prefix:string})=>({objects:[...objects.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key,uploaded:new Date(0)}))})
     }
   }
   const transport:typeof fetch=async (input,init)=>worker.fetch(new Request(input,init),env)
@@ -187,4 +187,81 @@ test('group confidentiality follows the person through unlinks and a fresh devic
   assert.match(ticket,/仍保密/)
   second.friend(1,'frog',true).plan(ticket.split('\n').at(-1)!,'ok',now)!.run()
   assert.match(dm.plan('查看关联','state',now)!.run(),/偏好已保密/)
+})
+
+test('segmented backups exceed the legacy envelope limit, validate each copy and retain the previous head during interruption',async t=>{
+  const {db,env,objects,wire,transport,secret}=setup(t)
+  const {randomBytes}=await import('node:crypto')
+  const data=randomBytes(6553600).toString('base64url')
+  const initial=await wire.upload(await wire.seal('old',1),1)
+  const packet=await wire.seal(data,2)
+  assert.ok(packet.length>8388608)
+  let calls=0
+  await assert.rejects(wire.upload(packet,2,()=>++calls<3),/changed/)
+  assert.equal((await wire.request('/head')).rev,1)
+  assert.equal(await wire.download('recover',initial),'old')
+  const {manifest}=await import('../src/snapshot-parts.ts')
+  await assert.rejects(wire.request('/commit',JSON.stringify({rev:2,manifest:manifest(packet,sha)})),/conflict/)
+  const head=await wire.upload(packet,2)
+  assert.equal(head.rev,2)
+  assert.equal(sha(await wire.download('pull',head)),sha(data))
+  assert.equal(sha(await wire.download('recover',head)),sha(data))
+  const bad=client(secret,async(url,opts)=>{
+    const result=await transport(url,opts)
+    return String(url).endsWith('/part')?Response.json({data:'tamper'}):result
+  })
+  await assert.rejects(bad.download('recover',head),/integrity/)
+  db.exec('DELETE FROM segments WHERE slot=1')
+  await assert.rejects(wire.download('pull',head),/remote/)
+  await maintain(env)
+  assert.equal(sha(await wire.download('recover',head)),sha(data))
+  const next=await wire.upload(await wire.seal('small again',3),3)
+  assert.equal(await wire.download('pull',next),'small again')
+  assert.equal(objects.size,1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM segments').get()!.n,0)
+})
+
+test('concurrent split batches and cleanup never mix a losing upload into the current one',async t=>{
+  const {wire,db,objects,env}=setup(t)
+  const {randomBytes}=await import('node:crypto')
+  const p=await Promise.all([0,1].map(()=>wire.seal(randomBytes(830000).toString('base64url'),1)))
+  const results=await Promise.allSettled(p.map(data=>wire.upload(data,1)))
+  const winner=results.findIndex(r=>r.status==='fulfilled')
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+  const head=await wire.request('/head')
+  db.exec('UPDATE segments SET staged=1')
+  await maintain(env)
+  for(const source of ['pull','recover'] as const)
+    assert.equal(sha(await wire.download(source,head)),sha(await wire.open(p[winner],head)))
+  assert.equal(objects.size,3)
+  const victim=[...objects.keys()].find(k=>k.startsWith('v23/'))!
+  objects.delete(victim)
+  await assert.rejects(wire.download('recover',head),/remote/)
+  assert.ok(await wire.download('pull',head))
+  await wire.request('/purge',JSON.stringify({rev:1}))
+  assert.equal(objects.size,0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM segments').get()!.n,0)
+})
+
+test('restore rehearsal installs both copies independently, reporting a damaged store without altering the live DB',async t=>{
+  const {device,wire,db}=setup(t)
+  const d=device()
+  const user=d.friend(1,'direct',false)
+  user.observe('昨天我们在大阪合影了，太开心了！📸','first',now,0)
+  d.personal.command(1,'长期记住：新花盆','plant',now,false)
+  await d.cloud.sync(wire,'push')
+  user.observe('昨天我们一起去了长沙','second',now+1,user.revision())
+  const oldState=d.cloud.state(),grants=d.list()
+  const trial=await d.cloud.drill(wire)
+  assert.equal(trial.rev,1)
+  assert.deepEqual(trial.d1,{ok:true,notes:1,manual:1,contacts:0})
+  assert.deepEqual(trial.d1,trial.r2)
+  db.exec("UPDATE blocks SET data='corrupt'")
+  const failed=await d.cloud.drill(wire)
+  assert.equal(failed.d1.ok,false)
+  assert.deepEqual(failed.r2,trial.r2)
+  assert.equal(d.memoryCount(1),2)
+  assert.deepEqual(d.cloud.state(),oldState)
+  assert.deepEqual(d.list(),grants)
+  assert.match(user.plan('我的自动记忆','q',now+10)!.run(),/长沙/)
 })

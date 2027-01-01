@@ -1,3 +1,4 @@
+import {partBytes,maxEnvelope,manifest} from './snapshot-parts.ts'
 import { vocabulary } from './themes.ts'
 import { createCipheriv,createDecipheriv,createHash,createPrivateKey,createPublicKey,hkdfSync,randomBytes,sign } from 'node:crypto'
 import { gzip,gunzip } from 'node:zlib'
@@ -8,7 +9,7 @@ export const endpoint='https://yazi-memory-v2.yazi-studio-6d7e87.workers.dev'
 export const sha=(text:string)=>createHash('sha256').update(text).digest('hex')
 export type Head={rev:number,digest:string,updated:number}
 export const newSecret=()=>randomBytes(32).toString('base64url')
-const limit=8*1024*1024
+const responseLimit=8*1024*1024
 
 export function client(secret:string,transport:typeof fetch=fetch){
   const master=Buffer.from(secret,'base64url')
@@ -24,11 +25,12 @@ export function client(secret:string,transport:typeof fetch=fetch){
     if(Buffer.byteLength(data)>96*1024*1024) throw Error('snapshot size')
     const encrypted=Buffer.concat([cipher.update(await encode(data)),cipher.final(),cipher.getAuthTag()])
     const payload=JSON.stringify({rev,iv:iv.toString('base64url'),box:encrypted.toString('base64url')})
-    if(payload.length>limit) throw Error('snapshot size')
+    if(payload.length>maxEnvelope) throw Error('snapshot size')
     return payload
   }
   async function open(payload:string,head:Head){
-    if(!head.rev||payload.length>limit||sha(payload)!==head.digest) throw Error('integrity')
+    if(!head.rev||payload.length>maxEnvelope||
+      (sha(payload)!==head.digest&&(payload.length<=partBytes||sha(manifest(payload,sha))!==head.digest))) throw Error('integrity')
     try{
       const packet=JSON.parse(payload)
       if(packet.rev!==head.rev) throw Error()
@@ -45,16 +47,49 @@ export function client(secret:string,transport:typeof fetch=fetch){
     const stamp=String(Date.now())
     const signature=sign(null,Buffer.from(['yazi-v2',path,stamp,sha(body)].join('\n')),key).toString('base64url')
     const response=await transport(endpoint+path,{method:'POST',redirect:'error',body:body||undefined,signal:AbortSignal.timeout(45000),
-      headers:{'content-type':'application/json','x-yazi-vocabulary':vocabulary,'x-yazi-key':pub,'x-yazi-signature':signature,'x-yazi-time':stamp}})
+      headers:{'content-type':'application/json','x-yazi-transfer':'23','x-yazi-vocabulary':vocabulary,'x-yazi-key':pub,'x-yazi-signature':signature,'x-yazi-time':stamp}})
     if(!response.ok) throw Error(({401:'clock',403:'pending',409:'conflict',413:'snapshot size'} as Record<number,string>)[response.status]??'remote')
     const parts:Buffer[]=[]
     let size=0
     if(!response.body) throw Error('remote')
     for await(const chunk of response.body){
-      if((size+=chunk.length)>limit+65536) throw Error('snapshot size')
+      if((size+=chunk.length)>responseLimit+65536) throw Error('snapshot size')
       parts.push(Buffer.from(chunk))
     }
     return JSON.parse(Buffer.concat(parts).toString('utf8'))
   }
-  return {pub,seal,open,request}
+  async function upload(sealed:string,rev:number,current:()=>boolean=()=>true):Promise<Head>{
+    const multi=sealed.length>partBytes
+    const content=multi?manifest(sealed,sha):sealed,digest=sha(content)
+    const guard=()=>{if(!current())throw Error('changed')}
+    if(multi){
+      for(let offset=0;offset<sealed.length;offset+=partBytes){
+        guard()
+        const slot=offset/partBytes,data=sealed.slice(offset,offset+partBytes)
+        const result=await request('/stage',JSON.stringify({rev,digest,slot,data}))
+        if(result.slot!==slot||result.hash!==sha(data))throw Error('integrity')
+      }
+    }
+    guard()
+    const updated=multi?await request('/commit',JSON.stringify({rev,manifest:content})):await request('/push',content)
+    if(updated.rev!==rev||updated.digest!==digest)throw Error('integrity')
+    return updated
+  }
+  async function download(source:'pull'|'recover',head:Head){
+    const copy=await request('/'+source)
+    if(copy.head?.rev!==head.rev||copy.head.digest!==head.digest)throw Error('conflict')
+    if(typeof copy.sealed!=='string'||sha(copy.sealed)!==head.digest)throw Error('integrity')
+    if(!copy.sealed.startsWith('{"format":"split23",'))return open(copy.sealed,head)
+    const {bytes,parts}=JSON.parse(copy.sealed)
+    if(!Number.isSafeInteger(bytes)||bytes<=partBytes||bytes>maxEnvelope||
+       !Array.isArray(parts)||parts.length!==Math.ceil(bytes/partBytes))throw Error('integrity')
+    const result:string[]=[]
+    for(const [slot,hash] of parts.entries()){
+      const {data}=await request('/part',JSON.stringify({rev:head.rev,digest:head.digest,source,slot,hash}))
+      if(typeof data!=='string'||data.length!==Math.min(partBytes,bytes-slot*partBytes)||sha(data)!==hash)throw Error('integrity')
+      result.push(data)
+    }
+    return open(result.join(''),head)
+  }
+  return {pub,seal,open,request,upload,download}
 }
