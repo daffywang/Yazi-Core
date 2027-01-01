@@ -1,3 +1,4 @@
+import { commandText } from './personal.ts'
 import type { Photo } from './qq-image.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
@@ -11,6 +12,7 @@ export type Model=(input:ModelInput)=>Promise<string>
 export type Event=DirectEvent & {group:string,mentioned:boolean}
 export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
 type Options={grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
+type LocalCommand=(text:string)=>string|undefined
 type Reply=(text:string)=>Promise<void>
 const key=(...ids:string[])=>createHash('sha256').update(JSON.stringify(ids)).digest('hex')
 const valid=(v:unknown)=>typeof v==='string' && v.trim().length>0 && v.length<=256
@@ -63,13 +65,13 @@ export class Core {
     return this.process(e,e.group,send,cloud)
   }
 
-  async direct(e:DirectEvent,send:Reply,cloud?:Cloud){
+  async direct(e:DirectEvent,send:Reply,cloud?:Cloud,command?:LocalCommand){
     if(![e.bot,e.sender,e.id].every(valid)||e.sender!==this.cfg.peer||e.sender===e.bot||
       e.bot!==this.cfg.bot||typeof e.text!=='string') return 'ignored'
-    return this.process({...e},e.sender,send,cloud)
+    return this.process({...e},e.sender,send,cloud,command)
   }
 
-  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud){
+  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud,command?:LocalCommand){
     const scope=this.cfg.peer!==undefined?'c2c':'group'
     const room=key('qq',scope,this.cfg.role,e.bot,conversation)
     const user=key(room,e.sender)
@@ -100,7 +102,7 @@ export class Core {
       const job=this.tail.then(()=>{
         clearTimeout(timer)
         if(expired) return waiting.promise
-        return this.answer(e.text.trim(),room,user,now,cloud,e.photo)
+        return this.answer(e.text.trim(),room,user,now,cloud,e.photo,command)
       })
       this.tail=job.then(()=>{},()=>{})
       try{answer=await Promise.race([job,waiting.promise])}catch(error){
@@ -112,7 +114,7 @@ export class Core {
     return finish('sent')
   }
 
-  private async answer(text:string,room:string,user:string,now:number,cloud?:Cloud,photo?:Photo){
+  private async answer(text:string,room:string,user:string,now:number,cloud?:Cloud,photo?:Photo,command?:LocalCommand){
     if(Date.now()-now>25000) return '请求已超时，请重试。'
     if(photo&&'error' in photo) return photo.error
     if(!text&&!photo) return '我没有收到文字或可识别的图片，请重新发送。'
@@ -121,6 +123,11 @@ export class Core {
     // A member's private chat and their mentions in a group have distinct keys.
     const router=this.routers.get(user)??new GPTRouter()
     this.routers.delete(user)
+    if(commandText(text)&&(!command||photo)) return '请在已配对的常驻私聊中，用单独一条文字消息操作记忆或订阅。'
+    if(command&&!photo){
+      const local=command(text)
+      if(local!==undefined) return local
+    }
     if(cloud){
       if(this.routers.size>=100) this.routers.delete(this.routers.keys().next().value!)
       this.routers.set(user,router)

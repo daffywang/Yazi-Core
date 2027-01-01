@@ -25,14 +25,22 @@ function openOllama(){
 }
 
 export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq')){
-  const hub=combined({app:bot.appId,access,model,gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
+  const notify=()=>{
+    // Fixed text only, no personal details or remote content in AppleScript.
+    const child=spawn('/usr/bin/osascript',['-e','display notification "你有新的订阅提醒，请在鸭仔私聊发送「我的提醒」。" with title "鸭仔"'],{stdio:'ignore'})
+    child.on('error',()=>{})
+    child.unref()
+  }
+  const hub=combined({app:bot.appId,notify,access,model,gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
   let generation=0
+  const tick=()=>{if(state==='online') void hub.check().catch(()=>{})}
   function set(next:typeof state){
     generation++
     state=next
     update(next)
+    tick()
   }
   const stop=()=>bot.stop()
   process.once('SIGTERM',stop)
@@ -42,6 +50,7 @@ export async function serve(bot:QQBot,access:Directory,update:typeof report,mode
   bot.on('disconnected',e=>set(e.willReconnect?'connecting':'offline'))
   bot.on('message',async (_ctx,msg)=>{
     const result=await hub.receive(msg.rawEventType,msg.raw)
+    if(result==='sent') tick()
     if(result==='paired'&&msg.replyTarget?.msgId){
       const direct=msg.rawEventType==='C2C_MESSAGE_CREATE'
       await bot.sendText(msg.replyTarget,direct?'Nie～私聊已绑定，以后直接找我就好！':'Nie～群聊已绑定，以后直接 @ 我就好！')
@@ -49,6 +58,7 @@ export async function serve(bot:QQBot,access:Directory,update:typeof report,mode
   })
   let lastOpen=0
   const timer=setInterval(async()=>{
+    tick()
     const version=generation
     const available=await modelReady()
     if(version!==generation) return
@@ -101,6 +111,9 @@ function showGPT(access:Directory){
   const usage=(n:number)=>'过去 24 小时已用 '+n+(policy.unlimited?' 次 · 本地不限次':'/'+policy.cap+' 次')
   console.log(scope+' · '+mode+' · '+usage(policy.used))
   console.log(policy.vision?'图片识别已开启 · 授权会话的图片会发送给 OpenAI。':'图片识别已关闭。')
+  const info=access.personal.stats(policy.id)
+  if(policy.search) console.log('公开网页阅读已开启 · 可以直接发送公开 HTTPS 链接。')
+  console.log('本人订阅 '+info.count+' 个 · 未读提醒 '+info.unread+' 条'+(policy.search?'':' · 已暂停'))
   console.log(policy.search?'联网搜索已开启 · '+usage(policy.searches):'联网搜索已关闭。')
 }
 
@@ -171,7 +184,7 @@ async function main(){
     }
     if(command==='--search-on'||command==='--search-off'){
       access.configure({search:command==='--search-on'})
-      if(command==='--search-on') console.log('已授权会话查网页时发送当前查询给 Parallel，查机票时仅发送行程条件给 Kiwi.com。')
+      if(command==='--search-on') console.log('已授权会话查网页时发送当前查询或公开网页地址给 Parallel，查机票时仅发送行程条件给 Kiwi.com。')
       showGPT(access)
       return
     }

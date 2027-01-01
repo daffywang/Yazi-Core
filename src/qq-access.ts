@@ -1,3 +1,4 @@
+import { Personal } from './personal.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
 
@@ -11,8 +12,9 @@ export type Delivery=keyof typeof deliveryLabels
 type Grant={id:number,kind:Kind,created:number}
 const hash=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
-// No credentials or conversations. Store hashed IDs, grants and quota metadata only.
+// No credentials or transcripts. Personal stores only explicitly requested records.
 export class Directory {
+  readonly personal:Personal
   private db:DatabaseSync
   private app:string
   constructor(path:string,app:string){
@@ -59,6 +61,7 @@ export class Directory {
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN unlimited INTEGER NOT NULL DEFAULT 0')
     if(!columns.includes('vision'))
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN vision INTEGER NOT NULL DEFAULT 0')
+    this.personal=new Personal(this.db,this.app)
     this.db.exec('COMMIT')
   }
   close(){this.db.close()}

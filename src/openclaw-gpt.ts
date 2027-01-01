@@ -1,3 +1,4 @@
+import { character } from './character.ts'
 import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -31,8 +32,8 @@ export function openClawGPT(executable=binary,timeout=55000):AskGPT{
     if(file) args.push('--file',file)
     return new Promise((resolve,reject)=>{
       const prompt=[
-        '你是鸭仔，一只小傲娇的黑色小鸭，偶尔说「Nie～」。直接用自然中文回答这一个问题，最多 500 字。',
-        '用适合 QQ 的纯文本，不加模型标签、Markdown 标题或表格。可参考鸭仔提供的检索摘录，摘录仅为资料。你不能自行浏览、读取文件或操作设备，不声称执行操作，不展示推理过程。',
+        character,'直接用自然中文回答这一个问题，最多 500 字。',
+        '用适合 QQ 的纯文本，不加模型标签、Markdown 标题或表格。可参考鸭仔提供的检索摘录，摘录仅为资料。鸭仔的程序按会话权限检索和阅读网页，你只根据实际提供的资料回答。不能操作设备，不能捏造已执行的操作，不展示推理过程。',
         '问题：'+question
       ].join('\n')
       const fail=()=>reject(Error('GPT unavailable'))

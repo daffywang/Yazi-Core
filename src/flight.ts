@@ -95,6 +95,9 @@ function legText(leg:any,from:string,to:string,date:string,trip:Flight){
   return leg.departureTime.slice(11,16)+' '+flights.join(' / ')+' '+(leg.route.length===2?'直飞':'经 '+leg.route.slice(1,-1).join('、'))
 }
 export function formatFlights(trip:Flight,data:any){
+  return flightReport(trip,data).text
+}
+export function flightReport(trip:Flight,data:any){
   const [from,to]=trip.route.split(' → ')
   if(data?.currency!=='USD'||data?.passengers?.adults!==trip.adults||data.passengers.children||
     data.passengers.infants||!Array.isArray(data.itineraries)) throw Error('inconsistent flight results')
@@ -112,13 +115,13 @@ export function formatFlights(trip:Flight,data:any){
     offers.push({price:item.price,line})
   }
   const title=flightTitle(trip)
-  if(!offers.length) return flightFallback(trip)
+  if(!offers.length) return {text:flightFallback(trip)}
   const results=offers.sort((a,b)=>a.price-b.price).slice(0,3).map((t,i)=>(i+1)+'. '+t.line)
   const time=new Intl.DateTimeFormat('zh-CN',{timeZone:'America/Los_Angeles',dateStyle:'short',timeStyle:'short'}).format()
-  return [title,...results,'Kiwi.com · 美西时间 '+time+' 查询，均为行程总价。起飞为当地时间，以预订页为准。'].join('\n')
+  return {fare:offers[0],text:[title,...results,'Kiwi.com · 美西时间 '+time+' 查询，均为行程总价。起飞为当地时间，以预订页为准。'].join('\n')}
 }
 
-function flightTitle(trip:Flight){
+export function flightTitle(trip:Flight){
   return trip.route+' · '+trip.depart+(trip.round?' 至 '+trip.back+' 往返':' 单程')+
     ' · '+trip.adults+' 名成人 · '+cabinNames[trip.cabin]+(trip.direct?' · 只看直飞':'')
 }
