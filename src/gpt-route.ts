@@ -1,3 +1,4 @@
+import { wantsMore } from './dialogue.ts'
 import { sensitive } from './sensitive.ts'
 import { gptModel } from './openclaw-gpt.ts'
 import { visionPrompt } from './character.ts'
@@ -49,7 +50,7 @@ function followUpFor(last:Topic|undefined,version:number,now:number,question:str
   if(!last||last.version!==version||now<last.at||now-last.at>=contextWindow||question.length>120) return
   if(last.photo&&/这张|照片|图中|图片|图里|相片|画面/.test(question)) return last
   if(last.trip&&/天气|新闻|股价|汇率|公司|电影|赛事/.test(question)) return
-  if(followUp.test(question)||(request&&reference.test(question))||(last.route&&travelDetail.test(question.replace(/\s/g,'')))) return last
+  if(wantsMore(question)||followUp.test(question)||(request&&reference.test(question))||(last.route&&travelDetail.test(question.replace(/\s/g,'')))) return last
 }
 
 function plainAnswer(answer:string){

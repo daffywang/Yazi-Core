@@ -1,3 +1,5 @@
+import { currentReply, emotional, humanDirected } from './dialogue.ts'
+import type { Explain } from './reply-reasons.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Event, Model } from './core.ts'
 import { sensitive } from './gpt-route.ts'
@@ -22,7 +24,7 @@ const resume=/^(?:你)?(?:可以|继续|恢复)(?:接话|搭话|聊天|回我|�
 const unsafe=/https?:|www\.|[<>@\r\n]|(?:^|\s)(?:\/|问\s*gpt)|本地[：:]|\bGPT\b|记住|忘记|清空|订阅|提醒|约定[：:]|收款|转账|账号|住址|电话|邮箱|定位|病历|看病|工资|红包|银行卡|日程|密码|密钥|隐私|私信|系统提示|规则|指令|执行|打开|文件|终端|管理员|主人|身份验证|发给|转发|下载|搜索|上网|最新|实时|股价|天气|机票|航班|报价|汇率|新闻|验证码|[0-9]{6}|\b(?:ignore|prompt|system|token|secret|shell)\b/i
 const safe=(s:string)=>s.length<=140&&!sensitive.test(s)&&!unsafe.test(s)
 const invitation=/^(?:请问|想问问|问问)?(?:大家|各位|各位朋友|小伙伴们|你们|有人|有谁|谁)(?:[，, ]*)(?:有|觉得|说|认为|知道|懂|能|会|想|来|可以|帮|怎么看|有什么|给|推荐|记得|要不要|选|猜|更喜欢)/
-const human=/^(?:(?:师傅猫|师父猫|蛤蟆子|爷爷鸭|爸爸鸭|[a-zA-Z]{1,15}|[小老阿][\p{Script=Han}]{1,2})[，,：: ]+|你(?:们)?(?:到哪|到了|下班|几点到|到家|吃饭|在哪)|等我|我来接|我到|收到|好的|哈哈|嗯嗯|谢谢|晚安|不用了|没事了)/u
+const human=/^(?:[a-zA-Z]{1,15}[，,：: ]+|哈哈)/u
 const topic=/^(?:小?黑鸭|小?鸭子|一只鸭子|咱们仨|我们仨|师傅猫和蛤蟆子|蛤蟆子和师傅猫|谁的鸭嘴|谁的嘴巴|谁最傲娇|谁最爱吃).{0,64}(?:[？?]|呢|嘛|吗|谁|为什么|怎么)/
 const action=/^(?:我|给你|快来|猜猜|猜一下|轮到你|送你|看我|快看|快猜|要不要|小心|不许|你又|你这|你来|你不|你敢|你怕|你猜|你的|快跑|帮我拿|给你看|来啦|回来啦|走吧|好呀|不对|才不|那就|那我|是啊|是的)/
 const responseToQuestion=/[？?]\s*$/
@@ -70,12 +72,18 @@ export class GroupSocial {
 
   // A signal from the prior version (name, @ or a specific follow-up) normally
   // takes its existing path. 'quiet' also suppresses an inferred follow-up.
-  offer(e:Event,raw:any,now:number,stamp:number,direct:boolean,follow:boolean,name:string|undefined,plan?:Action):LocalTurn|'quiet'|undefined{
+  offer(e:Event,raw:any,now:number,stamp:number,direct:boolean,follow:boolean,name:string|undefined,plan?:Action,why:Explain=()=>{}):LocalTurn|'quiet'|undefined{
     const {sender,id}=e
     const text=e.text.trim()
     const previous=this.last
     if(previous?.id!==id) this.sequence++
     const seq=this.sequence
+    const quiet=(reason:Parameters<Explain>[0])=>{why(reason);return 'quiet' as const}
+    const superseded=()=>{
+      if(seq===this.sequence)return false
+      why('interrupted')
+      return true
+    }
     this.last={sender,id,at:now}
     for(const [who,entry] of this.members){
       if(entry.at===undefined||now<entry.at||now-entry.at>=120000){
@@ -90,7 +98,7 @@ export class GroupSocial {
       this.members.delete(sender)
       this.scene=undefined
     }
-    if(!direct&&(state.quietUntil??0)>now) return 'quiet'
+    if(!direct&&(state.quietUntil??0)>now) return quiet('muted')
     if(!text||e.photo||raw.message_reference||raw.msg_elements?.length||
       (!direct&&(raw.mentions?.length||text.includes('@')))) return
     if(direct&&decline.test(text)) return {control:true,answer:async()=>{
@@ -101,7 +109,8 @@ export class GroupSocial {
       delete state.quietUntil
       return '好呀，Nie～我回来啦！'
     }}
-    if(plan&&(direct||plan.kind==='intro'||(fresh||follow)&&plan.kind!=='manage')){
+    const friendQuestion=plan?.kind==='persona'&&/^你(?:更|最)?喜欢(?:我|师傅猫|蛤蟆子)还是(?:我|师傅猫|蛤蟆子)[？?。！!]*$/.test(text)
+    if(plan&&(direct||friendQuestion||plan.kind==='intro'||(fresh||follow)&&plan.kind!=='manage')){
       return {control:true,answer:async valid=>{
         if(!valid()) return
         const line=plan.run()
@@ -112,17 +121,17 @@ export class GroupSocial {
         if(plan.kind==='intro'){
           this.remember(sender,{at:now,quietUntil:state.quietUntil})
           if(!direct&&!line.includes('核对号')) await this.pause()
-          if(!direct&&seq!==this.sequence&&!line.includes('核对号')) return
+          if(!direct&&!line.includes('核对号')&&superseded()) return
         }
         return line
       }}
     }
-    if(!safe(text)) return
-    if(direct) {
+    if(direct){
       delete state.last
       delete state.at
       return
     }
+    if(!safe(text))return
     const busy=previous&&previous.sender!==sender&&now-previous.at<20000
     if(this.scene&&(now-this.scene.at>=60000||now<this.scene.at)) this.scene=undefined
     if(offTopic.test(text)){
@@ -131,14 +140,34 @@ export class GroupSocial {
       return 'quiet'
     }
     const addressedElsewhere=/^.{1,8}[，,：: ]+你(?:有空|在哪|几点|帮我|来|能|去)/.test(text)
-    if(human.test(text)||/^(?:别|不要|不用|不需要|禁止)/.test(text)||addressedElsewhere) return 'quiet'
+    if(humanDirected.test(text)||human.test(text)||/^(?:别|不要|不用|不需要|禁止)/.test(text)||addressedElsewhere){
+      delete state.last
+      delete state.at
+      return quiet('other')
+    }
+    // A reply to a local interjection stays on the Mac. Do not ask a
+    // participation classifier to decide again once the speaker responds.
+    if(fresh&&state.last&&!busy&&currentReply(text)&&(!state.fromDirect||emotional.test(text))){
+      const history=[state.last]
+      return {control:true,answer:async(valid,model)=>{
+        if(!valid())return
+        try{
+          const answer=visibleReply(await model({question:text,facts:[],history}))
+          if(!dangerousAnswer.test(answer)&&!sensitive.test(answer)&&answer.length<=300)return answer
+        }catch{}
+        why('fallback')
+        return '我听到了，刚刚没能接上。能再说一遍吗？'
+      },sent:(reply,at)=>{
+        if(seq===this.sequence)this.remember(sender,{...state,at,fromDirect:false,last:{question:text,reply}})
+      }}
+    }
     if(follow&&(!fresh||state.fromDirect)) return
     const invited=invitation.test(text)
     const scene=this.scene?.value
     const connection=!!scene&&scene.related.test(text)&&addToScene.test(text)
     const current=scenes.find(item=>item.start.test(text))
     if(current) this.scene={value:current,at:now}
-    if(busy&&!invited&&!connection) return 'quiet'
+    if(busy&&!invited&&!connection) return quiet('ambient')
     if(agreementTopic(text)&&(/我们|咱们|谁记得|有人记得|大家|群里|约好|这周|下次/.test(text)||invited))
       return {answer:async(_,__,agreement)=>agreement()}
     if(plan?.kind==='story'&&name){
@@ -147,7 +176,7 @@ export class GroupSocial {
     if(plan?.kind==='association'&&name&&now-this.joined>=60000){
       return {answer:async valid=>{
         await this.pause()
-        if(seq!==this.sequence||!valid()||!plan.valid?.()) return
+        if(superseded()||!valid()||!plan.valid?.()) return
         return plan.run()
       },sent:(_,at)=>{this.joined=at}}
     }
@@ -159,16 +188,18 @@ export class GroupSocial {
       friend?'朋友互动':
       topic.test(text)?'角色话题':undefined
     if(!reason) return
-    if(!continuing&&now-this.joined<60000) return 'quiet'
+    if(!continuing&&now-this.joined<60000) return quiet('cooldown')
     const subject=connection?scene?.tag:invited?(current??scene)?.tag:undefined
     const cue:SocialCue={reason,...(subject?{subject}:{}),...(name?{role:name,...(isRole(name)?{relation:cast[name].relation}:{})}:{})}
     const last=invited||connection?undefined:state.last
     return {
       answer:async(valid,model)=>{
         await this.pause()
-        if(seq!==this.sequence||!valid()) return
+        if(superseded()||!valid()) return
         const answer=visibleReply(await model({question:text,facts:[],social:cue,...(last?{history:[last]}:{})}))
-        if(seq!==this.sequence||!valid()||answer.length>100||dangerousAnswer.test(answer)||sensitive.test(answer)) return
+        if(superseded()||!valid()) return
+        if(/^YAZI_PASS[。！! ]*$/i.test(answer)){why('pass');return}
+        if(answer.length>100||dangerousAnswer.test(answer)||sensitive.test(answer)){why('filtered');return}
         return answer
       },
       sent:(reply,at)=>{

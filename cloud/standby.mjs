@@ -1,3 +1,5 @@
+import { addressedByName } from '../src/group-attention.ts'
+import { currentReply, dialogStop, humanDirected } from '../src/dialogue.ts'
 import { authenticate,policyDigest,retirement,inspection } from '../src/relay-auth.ts'
 // Dedicated, opt-in QQ transport. No binding to the memory service or its data.
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
@@ -50,12 +52,15 @@ function incoming(p,frame){
     const sender=hash(app,'group-label',String(p.group.origin),actor)
     role=p.group.members.find(m=>m.member===sender)?.role
     if(!role) return
-    if(frame.t==='GROUP_MESSAGE_CREATE'&&(!p.group.byName||!/^小?鸭仔[，,、：:！!？?\s]/.test(text))){
-      if(!p.auto||!p.group.byName)return
-      quiet=true
-    }
-    if(frame.t==='GROUP_AT_MESSAGE_CREATE') text=text.replace(/<@!?[a-zA-Z0-9_-]{1,256}>/,'').trim()
-    text=text.replace(/^@?小?鸭仔[，,、：:！!？?\s]*/,'').trim()
+    if(frame.t==='GROUP_MESSAGE_CREATE'){
+      if(!p.group.byName)return
+      const question=addressedByName(text)
+      if(question===undefined){
+        if(!p.auto)return
+        quiet=true
+      }else text=question
+    }else text=text.replace(/<@!?[a-zA-Z0-9_-]{1,256}>/,'').trim()
+      .replace(/^@?小?鸭仔[，,、：:！!？?\s]*/,'').trim()
   }
   if(!text&&!d.attachments?.length) text='在吗'
   if(/YZ2-|[DG]-[0-9a-f]{12}/i.test(text))return
@@ -95,8 +100,12 @@ export async function deliver(env,p,msg,transport,sessions,revoked=()=>false){
   if(revoked())return 'denied'
   if(msg.macOnly)return 'ignored'
   const history=sessions?.read(msg.bucket)??[]
-  if(msg.quiet&&(msg.attachment||!history.length||Date.now()-history.at(-1).at>=120000||
-    !/^(那|然后|刚才|所以|继续|再说|再详细|为什么|它|还有|这个|换一个|能再|可以再|具体|怎么|如果|哪个)/.test(msg.text)))return 'ignored'
+  if(msg.quiet){
+    const last=history.at(-1)
+    if(msg.attachment||!last||Date.now()-last.at>=120000||msg.text.length>120||
+      humanDirected.test(msg.text)||dialogStop.test(msg.text))return 'ignored'
+    if(!currentReply(msg.text)&&!/^(那|然后|刚才|所以|继续|再说|再详细|为什么|它|还有|这个|换一个|能再|可以再|具体|怎么|如果|哪个)/.test(msg.text))return 'ignored'
+  }
   let response,remember=false
   const reset=/^(?:清空上下文|清除上下文|忘掉刚才的对话)[。！! ]*$/.test(msg.text)
   if(reset&&sessions){
@@ -122,7 +131,7 @@ export async function handle(req,env,ctx,transport=fetch){
   const url=new URL(req.url)
   const p=configuration(env)
   const room=p?.auto&&env.HUB?env.HUB.getByName(hash('router',p.appId,p.route)):undefined
-  if(req.method==='GET'&&url.pathname==='/health') return json({service:'yazi-qq-standby',version:'2.3',configured:!!p,automatic:!!room})
+  if(req.method==='GET'&&url.pathname==='/health') return json({service:'yazi-qq-standby',version:'2.4',configured:!!p,automatic:!!room})
   if(p?.auto&&!room)return json({},503)
   const inspect=url.pathname==='/inspect'&&req.method==='POST'
   const retire=url.pathname==='/retire'&&req.method==='POST'

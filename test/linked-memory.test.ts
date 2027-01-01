@@ -478,3 +478,51 @@ test('memory report and casual stories are speaker-specific, local and safe to r
   assert.match(await b.post('owner','我的记忆状态'),/0 条经历.*暂停/)
   assert.equal(b.cloud.length,before)
 })
+
+test('a verified friend’s comparison and reaction are answered locally without another name call',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  b.advance(122000)
+  assert.match(await b.post('a','你更喜欢我还是蛤蟆子'),/两个都喜欢/)
+  assert.match(await b.post('a','那我生气了'),/师傅猫别生我的气/)
+  assert.equal(await b.post('unknown','你更喜欢我还是蛤蟆子'),'ignored')
+  assert.equal(b.cloud.length,0)
+})
+
+test('correct one episode in its original window, retain its place, refresh search, never forward the edit',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  await b.post('b','鸭仔，昨天我们一起去了蓝鲸馆')
+  await b.post('owner','我昨天去了北京，保密')
+  const cloud=b.cloud.length
+  const edit='更正自动记忆 #1：那天在大阪通天阁，咱仨一起吃了炸虾串'
+  assert.equal(await b.post('b',edit),'ignored')
+  assert.equal(await b.post('b','鸭仔，'+edit,{message_reference:{message_id:'someone'}}),'ignored')
+  for(const who of ['a','owner'])assert.match(await b.post(who,'鸭仔，'+edit),/没有找到/)
+  assert.match(await b.post('b','鸭仔，查回忆 蓝鲸馆'),/去了蓝鲸馆/)
+  assert.match(await b.post('b','鸭仔，'+edit),/已更正经历 #1/)
+  b.restart()
+  assert.doesNotMatch(await b.post('b','鸭仔，查回忆 蓝鲸馆'),/去了蓝鲸馆/)
+  assert.match(await b.post('owner','查群聊回忆 通天阁'),/炸虾串/)
+  assert.match(await b.post('b','鸭仔，我的自动记忆'),/#1.*炸虾串/)
+  assert.equal(b.admin.memorySummary(2).events,1)
+  assert.equal(b.cloud.length,cloud)
+})
+
+test('correction cannot store guesses, secrets, preferences or overwrite a paused record',async t=>{
+  const b=fixture(t)
+  await b.post('owner','昨天我们一起去了蓝鲸馆，保密')
+  await b.post('owner','我喜欢草莓')
+  const cloud=b.cloud.length
+  for(const text of ['明天打算去大阪','我今天拿了密码123456','我喜欢吃梨','我昨天去了北京吗？'])
+    assert.match(await b.post('owner','更正自动记忆 #1：'+text),/没有改动/)
+  assert.match(await b.post('owner','更正自动记忆 #2：昨天我们一起去了大阪'),/没有找到/)
+  await b.post('owner','暂停自动记忆')
+  assert.match(await b.post('owner','更正自动记忆 #1：昨天我们一起去了大阪'),/暂停/)
+  await b.post('owner','开启自动记忆')
+  assert.match(await b.post('owner','我的自动记忆'),/蓝鲸馆/)
+  assert.match(await b.post('owner','更正自动记忆 #1：昨天我们一起去了大阪'),/已更正经历/)
+  assert.match(await b.post('owner','查回忆 大阪'),/一起去了大阪/)
+  assert.equal(b.cloud.length,cloud)
+})

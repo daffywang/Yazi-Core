@@ -6,7 +6,10 @@ import type { Sheets } from './character-sheets.ts'
 import { drawingRequest, type DrawImage } from './draw.ts'
 import { DrawReplies, canDraw, type SendPicture } from './qq-draw.ts'
 import { GroupSocial } from './group-social.ts'
-import { GroupAttention } from './group-attention.ts'
+import type { Path, Reason } from './reply-reasons.ts'
+import { currentReply, wantsMore } from './dialogue.ts'
+import { sensitive } from './sensitive.ts'
+import { GroupAttention, addressedByName } from './group-attention.ts'
 import { evaluate, type forecast } from './watch.ts'
 import { downloadQQImage, PhotoError, type ImageBytes } from './qq-image.ts'
 import { Core, type Model } from './core.ts'
@@ -48,6 +51,10 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
   let closed=false
   // Directory permits one paired room. A new grant always gets a new revision.
   let social:GroupSocial|undefined
+  let arrival=0
+  // One adjacent follow-up may wait for QQ to accept the direct reply. Never
+  // replay an event or grant a later message permissions acquired while waiting.
+  let pending:{sender:string,grant:number,rule:number,at:number,stamp:number,seq:number,done:Promise<boolean>}|undefined
   // Two independent, stateless cloud calls may overlap. Hand a released
   // slot directly to its next waiter. Local Ollama remains single-file.
   const waiters:Array<()=>void>=[]
@@ -129,11 +136,19 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const text=event.text.trim()
       // Recovery keys never enter routing, context, models, drawings or archives.
       if(/YZ2-[a-zA-Z0-9_-]{40,}/i.test(text)) return 'ignored'
+      const started=performance.now()
       const stamp=Date.parse(data.timestamp)
       const now=clock()
-      if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>90000) return 'ignored'
       if(access) prune()
       const grant=directory.lookup(kind,id)
+      let pathTaken:Path=dm?'dm':group?.mentioned?'at':'ambient'
+      let note:Reason|undefined
+      const explain=(why:Reason)=>{note=why}
+      const trace=(why:Reason)=>{
+        if(grant&&!closed)try{access?.trace(grant.id,now,pathTaken,why,performance.now()-started)}catch{}
+      }
+      const skip=(why:Reason)=>{trace(why);return 'ignored' as const}
+      if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>90000)return skip('stale')
       if(!grant){
         if(group&&eventType!=='GROUP_AT_MESSAGE_CREATE'&&
           !(Array.isArray(data.mentions)&&data.mentions.some((m:any)=>m?.is_you===true))) return 'ignored'
@@ -141,14 +156,38 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         return code && directory.redeem(kind,id,code,now)?'paired':'ignored'
       }
       if(stamp<Math.floor(grant.created/1000)*1000||/^绑定(?:\s|$)/.test(text)||/[DG]-[0-9a-f]{12}/i.test(text)) return 'ignored'
+      if(group?.mentioned&&!text&&!event.photo&&!data.attachments?.length&&!data.message_reference&&!data.msg_elements?.length)
+        group.text='你好鸭仔'
       const rule=group&&access?access.groupRule(grant.id):undefined
       if(group&&!group.mentioned){
-        if(!rule?.enabled||stamp<Math.floor(rule.since/1000)*1000) return 'ignored'
+        if(!rule?.enabled||stamp<Math.floor(rule.since/1000)*1000) return skip('mode')
         if(!rule.observed||now-rule.observed>10000) access?.observedGroup(grant.id,now)
+      }
+      const member=rule?.enabled===2
+      const seqAtReceipt=group?++arrival:0
+      const before=pending
+      let conversationStamp=stamp
+      if(group&&!group.mentioned&&member&&before&&before.grant===grant.id&&before.rule===rule.id&&
+        before.sender===group.sender&&before.seq+1===seqAtReceipt&&now-before.at<=15000&&stamp>=before.stamp&&
+        !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
+        !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&
+        addressedByName(text)===undefined&&(currentReply(text)||wantsMore(text)||/^(?:那它|那他|那她|那这|那你|然后呢|再说说)/.test(text))){
+        pathTaken='followup'
+        const version=directory.policy(now)?.version
+        const wait=Promise.withResolvers<boolean>()
+        const timer=setTimeout(()=>wait.resolve(false),20000)
+        const delivered=await Promise.race([before.done,wait.promise])
+        clearTimeout(timer)
+        if(closed||!delivered||arrival!==seqAtReceipt)return skip('prior')
+        if(directory.lookup(kind,id)?.id!==grant.id||directory.groupRule(grant.id)?.id!==rule.id||
+          version!==directory.policy(clock())?.version)return skip('changed')
+        conversationStamp=clock()
       }
       let peer=peers.get(grant.id)
       const attention=peer?.attention??new GroupAttention()
-      const reason=group&&!group.mentioned&&rule?attention.select(group,data,now,stamp,rule.id):undefined
+      const reason=group&&!group.mentioned&&rule?attention.select(group,data,clock(),conversationStamp,rule.id,member):undefined
+      if(reason)pathTaken=reason
+      const follow=reason==='followup'||reason==='quote'
       if(group){
         if(rule?.enabled!==2) social=undefined
         else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
@@ -158,23 +197,26 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const drawing=access&&!archive?drawingRequest(event.text,!!event.photo):undefined
       const artFollow=group&&!direct&&drawing&&'repeat' in drawing&&drawing.repeat&&
         art.hasContext(grant.id,event.sender,access!.policy(now)?.version??-1,rule?.id)
-      if(group&&drawing&&!direct&&!artFollow) return 'ignored'
-      if(!event.photo&&/^(?:清空上下文|确认清空自动记忆|暂停自动记忆|忘记自动记忆|忘掉刚才那件事|先别接我的话)/.test(event.text.trim())&&(dm||direct))
+      if(drawing)pathTaken='art'
+      if(group&&drawing&&!direct&&!artFollow) return skip('guard')
+      if(!event.photo&&/^(?:清空上下文|确认清空自动记忆|暂停自动记忆|忘记自动记忆|更正自动记忆|忘掉刚才那件事|先别接我的话)/.test(event.text.trim())&&(dm||direct))
         art.forget(grant.id,event.sender)
       const friend=access?.friend(grant.id,event.sender,!!group)
       const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
         (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
       // Link codes and commands never enter a model, search, image or social prompt.
       if(linkToken.test(text)&&!(plain&&group&&direct&&/^确认关联\s+L-[a-f0-9]{16}$/i.test(clean(event.text)))) return 'ignored'
-      if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return 'ignored'
+      if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return skip('guard')
       let revision=friend?.revision()
       let verified=friend?.verifiedRole()
       let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
-      const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,now,stamp,
-        !!direct,reason==='followup',friend?.name(),plan):
-        group&&plan&&(direct||reason==='followup'&&plan.kind!=='manage')?
+      const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
+        !!direct,follow,friend?.name(),plan,explain):
+        group&&plan&&(direct||follow&&plan.kind!=='manage')?
           {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
-      if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn&&!artFollow)) return 'ignored'
+      if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn&&!artFollow))
+        return skip(note??(data.mentions?.length||data.message_reference||text.includes('@')?'other':
+          event.photo||data.msg_elements?.length?'guard':'ambient'))
       const selected=()=>!(reason||localTurn||artFollow)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
         (!localTurn||clock()-stamp<=30000))
       if(!peer){
@@ -249,16 +291,24 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         return action?.answer??plan?.run()
       }:undefined
       const reply=async (answer:string)=>{
-        if(closed||!selected()||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id)
+        if(closed||!selected()||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id){
+          explain('expired')
           throw Error('expired reply')
-        if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole()))
+        }
+        if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole())){
+          explain('changed')
           throw Error('GPT permission changed')
+        }
         if(localTurn) seq=access?.receiving(grant.id,clock())??0
         if(localTurn?.control&&plan&&(plan.kind==='manage'||plan.kind==='intro')) peer!.core.clearContext(event.sender,id)
         const observe=plain&&(!plan&&!localTurn?.control||plan?.kind==='persona')&&!/超时|不可用|稍后|已过期|授权已|未发往|没能生成|请求较多|未获准|使用上限/.test(answer)
-        if(observe&&group&&friend?.revision()!==revision) throw Error('friend context changed')
-        if(plan?.valid&&!plan.valid()) throw Error('memory changed')
-        await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
+        if((observe&&group&&friend?.revision()!==revision)||(plan?.valid&&!plan.valid())){
+          explain('changed')
+          throw Error('memory changed')
+        }
+        const receipt=await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
+        if(/^(?:请求较多|前一条还在处理|这次没能生成|本地服务暂时不可用|消息已过期|已达到使用上限|GPT 暂时不可用|网页服务暂时限流|这次网页搜索没有成功|这次没有识别成功)/.test(answer))
+          explain('fallback')
         if(!closed) try{
           if(plan?.sent) plan.sent()
           else friend?.endStory()
@@ -268,28 +318,36 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           try{friend!.observe(event.text,event.id,now,revision!)}catch{console.warn('本机自动记忆未能保存。')}
         }
         if(group&&rule?.enabled&&!closed&&selected()){
-          if(localTurn){
-            attention.forget(group.sender)
-            localTurn.sent?.(answer,clock())
-          }else{
-            attention.answered(group.sender,clock(),rule.id,group.text,answer)
-            if(social?.revision===rule.id) social.answered(group,answer,clock())
-          }
+          const addressedLocal=member&&localTurn?.control&&plan&&plan.kind!=='manage'&&
+            (direct||follow||plan.kind==='persona'||plan.kind==='intro')
+          if((!localTurn||addressedLocal)&&note!=='fallback'){
+            attention.answered(group.sender,clock(),rule.id,group.text,answer,receipt)
+            if(!localTurn&&social?.revision===rule.id)social.answered(group,answer,clock())
+          }else attention.forget(group.sender)
+          localTurn?.sent?.(answer,clock())
         }
         if(ack&&!closed&&dm&&access) access.personal.markRead(grant.id,ack)
       }
       let seq=0
       if(!localTurn) try{seq=access?.receiving(grant.id,now)??0}catch{}
       let state:Delivery='failed'
-      const started=performance.now()
+      const barrier=member&&group&&(direct||follow)&&!drawing&&!localTurn&&!event.photo&&!archive?
+        Promise.withResolvers<boolean>():undefined
+      if(barrier&&rule)pending={sender:event.sender,grant:grant.id,rule:rule.id,seq:seqAtReceipt,at:now,stamp,done:barrier.promise}
       const timing={total:0,queue:0,local:0,gpt:0}
       peer.active++
       try{
         const result=await timings.run(timing,async()=>dm?peer!.core.direct(dm,reply,cloud,command,media):
-          peer!.core.handle(group!,reply,cloud,reason||localTurn||artFollow?selected:undefined,localTurn,media))
+          peer!.core.handle(group!,reply,cloud,reason||localTurn||artFollow?selected:undefined,localTurn,media,explain))
         if(Object.hasOwn(deliveryLabels,result)) state=result as Delivery
+        if(result==='ignored'&&!note)explain(localTurn?'ambient':'guard')
         return result
       }finally{
+        if(barrier){
+          barrier.resolve(state==='sent'&&note!=='fallback')
+          if(pending?.done===barrier.promise)pending=undefined
+        }
+        trace(state==='unknown'&&note==='fallback'?'unknown':note??state)
         timing.total=Math.round(performance.now()-started)
         if(seq&&!closed) try{access?.delivered(grant.id,seq,state,timing,clock())}catch{}
         peer.active--

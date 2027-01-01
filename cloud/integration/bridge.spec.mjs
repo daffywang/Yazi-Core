@@ -103,3 +103,18 @@ test('the first turn expires independently during a longer conversation',async()
     expect(await state.storage.getAlarm()).toBe(start+600000)
   })
 })
+
+test('offline fallback recognizes contextual questions only in the same active speaker session',async()=>{
+  const stub=env.HUB.getByName('followups')
+  await runInDurableObject(stub,async obj=>{
+    const model={AI:{run:async()=>({response:'我们继续聊这个话题吧。'})}}
+    const transport=async url=>url.includes('AccessToken')?Response.json({access_token:'fake'}):new Response('')
+    const reply=(text,bucket='one',quiet=true)=>deliver(model,obj.policy,
+      {text,bucket,quiet,group:true,id:'mock',target:'group'},transport,obj.sessions)
+    expect(await reply('讲讲这家公司','one',false)).toBe('sent')
+    expect(await reply('最大的竞争对手是谁？')).toBe('sent')
+    expect(await reply('最大的竞争对手是谁？','two')).toBe('ignored')
+    expect(await reply('那你吃饭了吗')).toBe('ignored')
+    expect(await reply('师傅猫，你觉得呢')).toBe('ignored')
+  })
+})

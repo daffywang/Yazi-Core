@@ -110,7 +110,7 @@ export function readNotes(db:DatabaseSync,scope:Audience,q:Query):Note[]{
     ORDER BY ${group?'score DESC,':''}${order} ${q.oldest?'ASC':'DESC'} LIMIT ? OFFSET ?`).all(...args) as Note[]
 }
 
-export const archiveCommand=/^(?:查(?:询|看|找)?(?:群聊)?回忆|(?:我的|查看)(?:自动记忆|共同回忆)|群聊回忆)/
+export const archiveCommand=/^(?:更正自动记忆|查(?:询|看|找)?(?:群聊)?回忆|(?:我的|查看)(?:自动记忆|共同回忆)|群聊回忆)/
 export function pageOffset(page:number){
   const offset=(page-1)*7
   return Number.isSafeInteger(offset)&&offset>=0?offset:undefined

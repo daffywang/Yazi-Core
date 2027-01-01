@@ -143,3 +143,14 @@ test('automatic Webhook passes original signed image event once, suppresses fore
   assert.equal(models.length,0)
   assert.equal(calls.length,0)
 })
+
+test('standby understands a compact call but still requires group permission and a verified speaker',async t=>{
+  const {send,calls,env,policy}=setup(t)
+  await send(fake('compact','鸭仔你在吗'))
+  assert.match(calls[1].body.content,/我在/)
+  await send(fake('talk','鸭仔刚才说了什么？'))
+  await send(fake('wrong','鸭仔你在吗','stranger'))
+  env.YAZI_ROOMS=JSON.stringify({...policy,group:{...policy.group,byName:false}})
+  await send(fake('disabled','鸭仔你在吗'))
+  assert.equal(calls.length,2)
+})

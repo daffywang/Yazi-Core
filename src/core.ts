@@ -1,3 +1,4 @@
+import type { Explain } from './reply-reasons.ts'
 import { elapsed } from './reply-timing.ts'
 import { labelRequest } from './friend-signals.ts'
 import type { LocalTurn, SocialCue } from './group-social.ts'
@@ -67,13 +68,13 @@ export class Core {
     return 'ok'
   }
 
-  async handle(input:Event,send:Reply,cloud?:Cloud,stillAddressed?:()=>boolean,localTurn?:LocalTurn,media?:MediaReply){
+  async handle(input:Event,send:Reply,cloud?:Cloud,stillAddressed?:()=>boolean,localTurn?:LocalTurn,media?:MediaReply,explain?:Explain){
     const e={...input}
     if(this.cfg.peer!==undefined) return 'ignored'
     if(![e.bot,e.group,e.sender,e.id].every(valid)||e.bot!==this.cfg.bot||
       e.sender===e.bot||(e.mentioned!==true&&stillAddressed?.()!==true)||!this.cfg.groups.includes(e.group)||
       typeof e.text!=='string') return 'ignored'
-    return this.process(e,e.group,send,cloud,undefined,stillAddressed,localTurn,media)
+    return this.process(e,e.group,send,cloud,undefined,stillAddressed,localTurn,media,explain)
   }
 
   async direct(e:DirectEvent,send:Reply,cloud?:Cloud,command?:LocalCommand,media?:MediaReply){
@@ -82,7 +83,7 @@ export class Core {
     return this.process({...e},e.sender,send,cloud,command,undefined,undefined,media)
   }
 
-  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud,command?:LocalCommand,stillAddressed?:()=>boolean,localTurn?:LocalTurn,media?:MediaReply){
+  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud,command?:LocalCommand,stillAddressed?:()=>boolean,localTurn?:LocalTurn,media?:MediaReply,explain?:Explain){
     const scope=this.cfg.peer!==undefined?'c2c':'group'
     const room=key('qq',scope,this.cfg.role,e.bot,conversation)
     const user=key(room,e.sender)
@@ -104,13 +105,18 @@ export class Core {
     }
     const ping=scope==='c2c'&&!e.photo&&e.text.trim()==='测试连接'
     if(localTurn){
-      if((this.pending&&!localTurn.control)||scope!=='group'||!stillAddressed) return finish('ignored')
+      if(this.pending&&!localTurn.control){explain?.('busy');return finish('ignored')}
+      if(scope!=='group'||!stillAddressed) return finish('ignored')
       let line:string|undefined
       try{
-        if(!stillAddressed()) return finish('ignored')
+        if(!stillAddressed()){explain?.('expired');return finish('ignored')}
         line=await localTurn.answer(stillAddressed,model,()=>this.agreement(room,e.text))
-        if(!line||!stillAddressed()) return finish('ignored')
-      }catch{return finish('ignored')}
+        if(!stillAddressed()){explain?.('expired');return finish('ignored')}
+        if(!line)return finish('ignored')
+      }catch(e){
+        explain?.(e instanceof Error&&e.message==='skip optional turn'?'busy':'local')
+        return finish('ignored')
+      }
       try{await send(line)}catch{return finish('unknown')}
       return finish('sent')
     }
@@ -118,7 +124,7 @@ export class Core {
     if(rate==='silent') return finish('limited')
     let answer='请求较多，请稍后再试。'
     if(ping) answer='Nie～私聊已连接。'+(cloud?'云端已授权。':'当前使用本地模型。')
-    else if(rate==='ok'&&stillAddressed&&!e.photo&&e.text==='你好鸭仔') answer='Nie～我在呀！'
+    else if(rate==='ok'&&scope==='group'&&!e.photo&&e.text==='你好鸭仔') answer='Nie～我在呀！'
     else if(rate==='ok'&&this.pending<10){
       this.pending++
       // Reply on queue expiry even while an earlier inference is still running.

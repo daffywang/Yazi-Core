@@ -1,3 +1,4 @@
+import { paths, reasons, type Path, type Reason } from './reply-reasons.ts'
 import { MemoryCloud } from './cloud-memory.ts'
 import type { Timing } from './reply-timing.ts'
 import type { Role } from './friend-signals.ts'
@@ -36,6 +37,11 @@ export class Directory {
         peer TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(app,kind,peer)
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_room ON grants(app) WHERE kind='group';
+      CREATE TABLE IF NOT EXISTS reply_checks (
+        seq INTEGER PRIMARY KEY, grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+        at INTEGER NOT NULL, path TEXT NOT NULL, reason TEXT NOT NULL, ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS reply_checks_grant ON reply_checks(grant_id,at,seq);
       CREATE TABLE IF NOT EXISTS qq_relay (app TEXT PRIMARY KEY,digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS group_rules (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +109,20 @@ export class Directory {
       .get(this.app,kind,hash(this.app,kind,peer)) as Grant|undefined
   }
   // A sequence number prevents a slow older reply from overwriting the latest status.
+  trace(id:number,at:number,path:Path,reason:Reason,ms:number){
+    if(!Object.hasOwn(paths,path)||!Object.hasOwn(reasons,reason)||!Number.isSafeInteger(at)||!Number.isFinite(ms))return
+    this.db.prepare(`INSERT INTO reply_checks(grant_id,at,path,reason,ms)
+      SELECT id,?,?,?,? FROM grants WHERE id=? AND app=?`).run(at,path,reason,Math.max(0,Math.round(ms)),id,this.app)
+    this.db.prepare(`DELETE FROM reply_checks WHERE grant_id=? AND EXISTS(SELECT 1 FROM grants WHERE id=? AND app=?)
+      AND (at<=? OR seq IN (SELECT seq FROM reply_checks WHERE grant_id=? ORDER BY at DESC,seq DESC LIMIT -1 OFFSET 12))`)
+      .run(id,id,this.app,at-86400000,id)
+  }
+  recentChecks(id:number,now:number){
+    const rows=this.db.prepare(`SELECT c.at,c.path,c.reason,c.ms FROM reply_checks c JOIN grants g ON g.id=c.grant_id
+      WHERE g.id=? AND g.app=? AND c.at>? AND c.at<=? ORDER BY c.at DESC,c.seq DESC LIMIT 12`)
+      .all(id,this.app,now-86400000,now) as {at:number,path:Path,reason:Reason,ms:number}[]
+    return rows.filter(r=>Object.hasOwn(paths,r.path)&&Object.hasOwn(reasons,r.reason))
+  }
   receiving(id:number,at:number){
     const row=this.db.prepare(`INSERT INTO delivery(grant_id,seq,at,state)
       SELECT id,1,?,'pending' FROM grants WHERE app=? AND id=?

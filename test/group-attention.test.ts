@@ -159,3 +159,29 @@ test('turning off smart replies discards queued writes before they reach group m
   assert.equal(await b.post('群约定','alice',{},'GROUP_AT_MESSAGE_CREATE'),'sent')
   assert.equal(b.sent[0].text,'还没有群约定。')
 })
+
+test('member mode waits for a successful first send before routing one consecutive follow-up',async t=>{
+  for(const mode of ['success','send failure','intervening message','changed policy','revoked']){
+    const started=Promise.withResolvers<void>(),reply=Promise.withResolvers<string>()
+    const b=fixture(t,{answer:async()=>{started.resolve();return reply.promise}})
+    b.admin.setGroupSmart('social',b.now())
+    const first=b.post('鸭仔，分析一下微软')
+    await started.promise
+    b.advance(1500)
+    const follow=b.post('最大的竞争对手是谁？')
+    assert.equal(b.prompts.length,1)
+    if(mode==='send failure')b.fail(true)
+    if(mode==='intervening message')await b.post('今天出门了','bob')
+    if(mode==='changed policy')b.admin.configure({mode:'manual'},b.now())
+    if(mode==='revoked')b.admin.revoke(2)
+    b.advance(5000)
+    reply.resolve('这里是一个分析')
+    await first
+    assert.equal(await follow,mode==='success'?'sent':'ignored',mode)
+    assert.equal(b.prompts.length,mode==='success'?2:1)
+    if(mode==='success'){
+      assert.match(b.prompts[1],/微软/)
+      assert.deepEqual(b.sent.map(m=>m.msgId),['1','2'])
+    }
+  }
+})

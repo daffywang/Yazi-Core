@@ -266,6 +266,32 @@ export class Friend{
     const intro=introduction(line)
     if(intro) return intro.invalid?local('没有保存。请用简短的个人称呼。','manage'):
       write(()=>this.introduce(intro.name,!!intro.explicit,now),intro.explicit?'manage':'intro')
+    if(line.startsWith('更正自动记忆')){
+      const match=/^更正自动记忆\s*#?(\d{1,12})\s*[：:]\s*(.+)$/.exec(line)
+      const body=trimReaction(match?.[2]??'')
+      const confidential=!this.group&&privateSuffix.test(body)
+      const detail=extract(confidential?body.replace(privateSuffix,''):body)
+      if(!match||detail?.kind!=='经历')
+        return local('没有改动。请写编号和一件亲身经历，例如「更正自动记忆 #3：昨天我们一起去了大阪」。','manage')
+      const id=Number(match[1])
+      return write(()=>{
+        if(this.profile()?.paused)return '自动记忆已暂停，没有改动。'
+        // Preserve the original position, privacy flag and ID. Both indices,
+        // cross-window story pointers and the note change in one transaction.
+        const saved=this.db.prepare(`UPDATE friend_notes SET subject=?,body=?
+          WHERE grant_id=? AND member=? AND id=? AND kind='经历'`).run(detail.subject,detail.body,...this.scope,id)
+        if(!saved.changes)return '没有找到你在这个窗口的这条经历，没有改动。'
+        if(confidential)this.db.prepare('INSERT OR IGNORE INTO note_privacy VALUES(?)').run(id)
+        this.db.prepare('DELETE FROM recall_terms WHERE note_id=?').run(id)
+        this.db.prepare('DELETE FROM note_topics WHERE note=?').run(id)
+        this.db.prepare('DELETE FROM recall_cooldown WHERE note=?').run(id)
+        this.db.prepare('DELETE FROM story_cursor WHERE anchor=? OR last=?').run(id,id)
+        indexNote(this.db,id,this.scope[0],detail)
+        tagNote(this.db,id,detail.body)
+        this.db.prepare('UPDATE friends SET revision=revision+1 WHERE grant_id=? AND member=?').run(...this.scope)
+        return '已更正经历 #'+id+'。原编号、记录时间和已有保密设置保留。'
+      })
+    }
     if(archiveCommand.test(line)) return local(this.browse(line),'manage')
     const toggle=/^(暂停|关闭|开启|恢复)自动记忆$/.exec(line)
     if(toggle) return write(()=>{

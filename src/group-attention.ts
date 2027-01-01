@@ -1,6 +1,7 @@
+import { currentReply, dialogStop, emotional, humanDirected } from './dialogue.ts'
 import type { Event } from './core.ts'
 
-type Reason='name'|'followup'
+type Reason='name'|'followup'|'quote'
 const windowMs=120000
 const leading=/^(?:(?:嘿|嗨|喂|你好|请问|那个|哈喽|在吗|hello|hi)[\s，,。！!？?]*)?(?:小?鸭仔|yazi\b)(?:呀|啊|同学)?[\s，,、。:：！!？?~～]*/iu
 const trailing=/(?:[\s，,、。:：！!？?~～]+|(?<=在吗|你好|谢谢|怎么想|怎么看|早安|晚安))(?:小?鸭仔|yazi)(?:呀|啊)?[？?!！。~～\s]*$/iu
@@ -16,7 +17,8 @@ export function addressedByName(text:string){
   if(head){
     const rest=line.slice(head[0].length)
     if(!rest) return ''
-    if(!about.test(rest)&&(/[\s，,、。:：！!？?~～]$/.test(head[0])||address.test(rest)||asks.test(rest))) return rest
+    if(/[\s，,、。:：！!？?~～]$/.test(head[0])||/^(?:刚才你|刚刚你|今天好累|今天好烦|今天好难过)/.test(rest))return rest
+    if(!about.test(rest)&&(address.test(rest)||asks.test(rest)||emotional.test(rest))) return rest
   }
   if(trailing.test(line)&&(/你|帮我|请问|告诉我|在吗|你好|谢谢|早安|来一|查查/.test(line)||asks.test(line)))
     return line.replace(trailing,'').trim()
@@ -33,10 +35,13 @@ const flightDetail=/^(?:[12]?\d月\d{1,2}[日号]?|20\d\d[-年/]\d{1,2}[-月/]\d
 // One instance per paired group. Only a delivered reply opens a window for its
 // author. Never buffer other people's messages or download unaddressed photos.
 export class GroupAttention {
-  private recent=new Map<string,{at:number,revision:number,flight:boolean,called:boolean}>()
+  private recent=new Map<string,{at:number,revision:number,flight:boolean,called:boolean,replyId?:string}>()
 
-  select(event:Event,raw:any,now:number,stamp:number,revision:number):Reason|undefined{
+  private latest?:string
+  select(event:Event,raw:any,now:number,stamp:number,revision:number,memberMode=false):Reason|undefined{
     const text=event.text.trim()
+    const adjacent=this.latest===event.sender
+    this.latest=event.sender
     if(text.length>2000||!text) return
     const others=Array.isArray(raw.mentions)&&raw.mentions.length>0
     if(others||/<@!?[^>]+>|(?:^|\s)@\S+/.test(text)) {
@@ -51,8 +56,14 @@ export class GroupAttention {
     const last=this.recent.get(event.sender)
     if(!last||last.revision!==revision||now<last.at||now-last.at>=windowMs||
       stamp<Math.floor(last.at/1000)*1000||event.photo||text.length>120) return
-    if(raw.message_reference||raw.msg_elements?.length||/^(记住|忘记|订阅|清空|绑定|本地[：:])/.test(text)) return
+    if(raw.msg_elements?.length||/^(记住|忘记|订阅|清空|绑定|本地[：:])/.test(text)) return
+    if(raw.message_reference)return memberMode&&last.replyId&&raw.message_reference.message_id===last.replyId?'quote':undefined
     const line=text.replace(/^\d{1,2}[.、．]\s*(?!\d)/,'')
+    if(humanDirected.test(line)||dialogStop.test(line)){
+      this.recent.delete(event.sender)
+      return
+    }
+    if(memberMode&&adjacent&&currentReply(line))return 'followup'
     if(continuation.test(line)||elaboration.test(line)||(reference.test(line)&&(asks.test(line)||/呢[。！! ]*$/.test(line)))||
       (last.called&&(request.test(line)||asks.test(line)))||(last.flight&&flightDetail.test(line))) return 'followup'
     this.recent.delete(event.sender)
@@ -60,10 +71,13 @@ export class GroupAttention {
 
   forget(sender:string){this.recent.delete(sender)}
 
-  answered(sender:string,at:number,revision:number,question:string,answer:string){
+  answered(sender:string,at:number,revision:number,question:string,answer:string,receipt?:unknown){
     this.recent.delete(sender)
     if(question==='清空上下文') return
     if(this.recent.size>=100) this.recent.delete(this.recent.keys().next().value!)
-    this.recent.set(sender,{at,revision,called:/^(?:你好鸭仔|你?在吗|在不在|你好)[？?！!。，～ ]*$/.test(question),flight:/机票|航班|票价|机场|→|单程|往返/.test(question+answer)})
+    const id=(receipt as {id?:unknown}|null)?.id
+    const replyId=typeof id==='string'&&id.length<=256?id:undefined
+    this.latest=sender
+    this.recent.set(sender,{at,revision,replyId,called:/^(?:你好鸭仔|你?在吗|在不在|你好)[？?！!。，～ ]*$/.test(question),flight:/机票|航班|票价|机场|→|单程|往返/.test(question+answer)})
   }
 }

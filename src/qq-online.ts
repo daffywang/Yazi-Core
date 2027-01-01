@@ -18,6 +18,7 @@ import { UploadError, type SendPicture } from './qq-draw.ts'
 import { characterSheets, cast } from './character-sheets.ts'
 import { artPrompt } from './draw.ts'
 import { combined } from './qq-combined.ts'
+import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
@@ -236,7 +237,7 @@ async function main(){
   const setup=command==='--online'||command==='--relink'||command==='--handoff-on'
   const running=!worker&&loaded()
   if(running&&(command==='--forget'||command==='--relink')) throw Error('running')
-  if(command==='--status'||(setup&&running))
+  if(command==='--status'||command==='--why'||(setup&&running))
     console.log(running?'后台已加载 · '+states[readState()]:'后台未运行。用 '+script+'--online 启动。以下为已保存的配置和历史记录。')
   if(!running&&command?.startsWith('--invite-')) throw Error('stopped')
   const {Entry}=await import('@napi-rs/keyring').catch(()=>{throw Error('module')})
@@ -258,6 +259,16 @@ async function main(){
     console.log(ok?'已停用旧接管配置并清空云端短期对话。':'未能确认停用旧接管配置。请在 QQ 停止回调，并从备用 Worker 移除两个 Secret。')
   }
   try{
+    if(command==='--why'){
+      console.log('鸭仔 v2.4 · 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
+      for(const g of access.list()){
+        const entries=access.recentChecks(g.id,Date.now())
+        console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',entries.length?'':'暂无记录')
+        for(const e of entries)console.log(' ',new Date(e.at).toLocaleString(),paths[e.path],'·',reasons[e.reason],'·',e.ms+' ms')
+      }
+      console.log('等处理结束后再查。若没有对应记录，用 --status 检查连接、配对和群消息权限。自动接管另查 --standby-status。')
+      return
+    }
     if(command==='--standby-status'){
       for(const line of await diagnose(creds,access))console.log(line)
       return
@@ -420,7 +431,7 @@ async function main(){
       console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
     }
     console.log('鸭仔 v2.3 · 口语经历识别 · 分段备份与恢复演练')
-    console.log(access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
+    console.log('鸭仔 v2.4 ·',access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
@@ -431,6 +442,8 @@ async function main(){
         (summary.latest?' · 最近保存 '+new Date(summary.latest).toLocaleString():' · 可发「我的记忆状态」检查个人开关'))
       const last=access.delivery(g.id)
       if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
+      const latest=access.recentChecks(g.id,Date.now())[0]
+      if(latest)console.log('  最近判断',new Date(latest.at).toLocaleString(),paths[latest.path],'·',reasons[latest.reason],'· 详情 --why')
       const timing=access.timing(g.id)
       if(timing) console.log(timingLine(timing))
       for(const line of access.modelSummary(g.id)) console.log('  近 24 小时 · '+line)
@@ -445,7 +458,7 @@ async function main(){
       console.log('尚无配对。使用 '+script+'--invite-dm 或 --invite-group 生成一次性配对码。')
     }else console.log('以上配对无需重新绑定。')
   }finally{
-    if(!worker&&command!=='--status'&&command!=='--standby-status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
+    if(!worker&&command!=='--status'&&command!=='--why'&&command!=='--standby-status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
     access.close()
   }
 }

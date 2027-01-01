@@ -29,7 +29,7 @@ function fixture(t:TestContext,model:Model=async input=>input.social?line:'本�
     gpt:async prompt=>{cloud.push(prompt);return '已回答业务问题'},
     fetchImage:async url=>{cloud.push(url);throw Error('unexpected download')},
     lookup:async query=>{cloud.push(JSON.stringify(query));return {text:'search result'}},
-    send:async(to,text)=>{if(fail) throw Error('offline');sent.push({...to,text})}})
+    send:async(to,text)=>{if(fail) throw Error('offline');sent.push({...to,text});return {id:'out-'+to.msgId}}})
   let hub=launch()
   t.after(()=>{hub.close();admin.close();access.close();rmSync(path,{recursive:true,force:true})})
   function post(content:string,who='a',extra:Record<string,unknown>={},type='GROUP_MESSAGE_CREATE'){
@@ -456,4 +456,113 @@ test('an authenticated @ in basic mode can introduce, recall and delete without 
   await at('我是谁')
   assert.doesNotMatch(b.sent.at(-1)!.text,/你是小林/)
   assert.equal(b.cloud.length,0)
+})
+
+test('explicit calls, a bare @ and clear follow-ups never require the optional model vote',async t=>{
+  const b=fixture(t,async x=>x.social?'YAZI_PASS':'我听到了。')
+  for(const text of ['鸭仔，刚才你说的是什么意思？','鸭仔，今天好累','鸭仔刚才你说什么','鸭仔，刚才我说的你听到了吗'])
+    assert.equal(await b.post(text),'sent',text)
+  assert.equal(await b.post('<@!bot>','a',{},'GROUP_AT_MESSAGE_CREATE'),'sent')
+  assert.match(b.sent.at(-1)!.text,/我在/)
+  for(const text of ['我今天有点不开心','你能陪我聊聊吗','鸭仔，讲讲 Cloudflare','最大的竞争对手是谁？','为什么这么说','我想听更详细的'])
+    assert.equal(await b.post(text),'sent',text)
+  assert.match(b.cloud.at(-1)!,/Cloudflare/)
+  assert.ok(b.local.every(i=>!i.social))
+  assert.equal(b.admin.recentChecks(2,b.now())[0].path,'followup')
+})
+
+test('only a quote of this person’s latest QQ reply can reopen a short exchange',async t=>{
+  const b=fixture(t)
+  const quote=(id:string)=>({message_reference:{message_id:'out-'+id,content:'foreign message'}})
+  await b.post('鸭仔，帮我分析微软','a',{id:'first'})
+  assert.equal(await b.post('理由是啥','b',quote('first')),'ignored')
+  assert.equal(await b.post('理由是啥','a',quote('other')),'ignored')
+  assert.equal(await b.post('讲具体点','a',{...quote('first'),id:'second'}),'sent')
+  assert.equal(b.admin.recentChecks(2,b.now())[0].path,'quote')
+  assert.match(b.cloud.at(-1)!,/微软/)
+  assert.doesNotMatch(b.cloud.join(' '),/foreign message/)
+  assert.equal(await b.post('讲具体点','a',quote('first')),'ignored')
+  b.advance(120000)
+  assert.equal(await b.post('为什么','a',quote('second')),'ignored')
+})
+
+test('after an optional local remark, an explicit question gets a real local turn with no cloud promotion',async t=>{
+  const b=fixture(t,async input=>input.social?'这个周末去练车怎么样？':'我想去看卡丁车。')
+  await b.post(ask)
+  assert.equal(await b.post('你为什么这么说？'),'sent')
+  assert.deepEqual(b.local.at(-1)!.history,[{question:ask,reply:'这个周末去练车怎么样？'}])
+  assert.equal(b.local.at(-1)!.social,undefined)
+  assert.equal(b.cloud.length,0)
+  assert.equal(await b.post('师傅猫，你觉得呢？'),'ignored')
+  assert.equal(await b.post('你下班了吗？'),'ignored')
+  assert.equal(await b.post('你怎么看？','b'),'ignored')
+})
+
+test('do not turn ordinary traffic into active follow-ups in the wrong conversation',async t=>{
+  const b=fixture(t)
+  for(const text of ['你到了吗','你吃饭了吗？','蛤蟆子，你为什么这样说','那我们今晚吃什么？','我到车站了','好的','@别人 你怎么看']){
+    await b.post('鸭仔，帮我分析微软')
+    assert.equal(await b.post(text),'ignored',text)
+  }
+  assert.equal(b.cloud.length,7)
+  assert.equal(b.local.length,0)
+  await b.post('鸭仔，先别接我的话')
+  assert.equal(await b.post('最大的竞争对手是谁？'),'ignored')
+  assert.equal(b.admin.recentChecks(2,b.now())[0].reason,'muted')
+})
+
+test('reasons distinguish model pass, invalid output, interruptions and unconfirmed delivery',async t=>{
+  const start=Promise.withResolvers<void>(),go=Promise.withResolvers<void>()
+  const b=fixture(t,async i=>i.question===ask?'YAZI_PASS':'<bad>',async()=>{start.resolve();await go.promise})
+  const optional=b.post(ask)
+  await start.promise
+  b.advance(10)
+  await b.post('我回答了','b')
+  go.resolve()
+  await optional
+  await b.post(ask)
+  await b.post('大家觉得明天去哪？')
+  b.fail(true)
+  await b.post('鸭仔，今天好累')
+  assert.deepEqual(b.admin.recentChecks(2,b.now()).map(c=>c.reason),['unknown','filtered','pass','ambient','interrupted'])
+})
+
+test('diagnostics persist only fixed labels, time and duration per grant, with a 12-entry and 24-hour window',async t=>{
+  const b=fixture(t)
+  await b.post('你好','owner',{author:{user_openid:'owner'},group_openid:undefined},'C2C_MESSAGE_CREATE')
+  for(let i=0;i<15;i++)await b.post('今天出门散步 '+i,'somebody')
+  const rows=b.admin.recentChecks(2,b.now())
+  assert.equal(rows.length,12)
+  assert.deepEqual(Object.keys(rows[0]),['at','path','reason','ms'])
+  assert.doesNotMatch(JSON.stringify(rows),/出门|somebody/)
+  assert.equal(b.admin.recentChecks(1,b.now())[0].path,'dm')
+  b.restart()
+  assert.deepEqual(b.admin.recentChecks(2,b.now()),rows)
+  b.advance(86400000)
+  assert.equal(b.admin.recentChecks(2,b.now()).length,0)
+  await b.post('今天出门散步')
+  b.admin.revoke(2)
+  assert.equal(b.admin.recentChecks(2,b.now()).length,0)
+})
+
+test('a local service error on a directed continuation is acknowledged without exposing the rejected output',async t=>{
+  const b=fixture(t,async input=>input.social?'想听听我的想法吗？':'YAZI_PASS')
+  await b.post(ask)
+  assert.equal(await b.post('你怎么不理我'),'sent')
+  assert.doesNotMatch(b.sent.at(-1)!.text,/YAZI_PASS/)
+  assert.equal(b.admin.recentChecks(2,b.now())[0].reason,'fallback')
+  assert.equal(b.cloud.length,0)
+})
+
+test('normal member mode still requires either a fresh exchange or an explicit call for short questions',async t=>{
+  const b=fixture(t)
+  await b.post('鸭仔你在吗')
+  await b.post('鸭仔，讲讲 Cloudflare')
+  await b.post('别的事情','b')
+  assert.equal(await b.post('最大的竞争对手是谁？'),'ignored')
+  await b.post('鸭仔，讲讲微软')
+  b.advance(120000)
+  assert.equal(await b.post('为什么这么说'),'ignored')
+  assert.equal(await b.post('鸭仔，我还是没听懂'),'sent')
+  assert.equal(await b.post('那你吃饭了吗？'),'ignored')
 })
