@@ -3,7 +3,7 @@ import type {Link} from './linked-memory.ts'
 
 type Scope=[number,string]
 export type Story={id:number,at:number,body:string,fromRoom:boolean}
-type Part={story:Story,anchor:number,direction:'forward'|'backward',related:boolean}
+export type Part={story:Story,anchor:number,direction:'forward'|'backward'|'detail'|'choose',related:boolean}
 
 export function initStory(db:DatabaseSync){
   // A short-lived pointer, never a copy of a quote. Deletions invalidate it.
@@ -64,17 +64,33 @@ export function storyTurn(db:DatabaseSync,scope:Scope,link:Link|undefined,line:s
     return {answer:'最早记下的那件事，'+storyQuote(story)+'。',part}
   }
   if(!storyNext.test(line)) return
+  const current=storyFocus(db,scope,link,now)
+  if(!current||current.direction==='detail'||current.direction==='choose')return
+  const forward=/后来|然后|接下来|往后/.test(line)?true:/往前|更早|之前/.test(line)?false:current.direction==='forward'
+  const story=find(db,scope,link,forward,current.story.id,current.related?current.anchor:undefined)
+  if(!story) return {answer:forward?'再往后，我还没记下别的相关经历。':'再往前，我没找到别的相关经历。'}
+  const part:Part={story,anchor:current.anchor,related:!!current.related,direction:forward?'forward':'backward'}
+  return {part,answer:(forward?'后来，':'更早一点，')+storyQuote(story)+'。'}
+}
+
+// A detail question reads only the specific story that was successfully
+// delivered (or just recorded). Re-resolve scope after every link change.
+export function storyFocus(db:DatabaseSync,scope:Scope,link:Link|undefined,now:number,choice?:1|2):Part|undefined{
   const row=db.prepare(`SELECT * FROM story_cursor WHERE grant_id=? AND member=? AND at BETWEEN ? AND ?`)
     .get(...scope,now-600000,now)
   if(!row) return
   // Revalidate both references, including a linked group, on every turn.
-  for(const id of [Number(row.anchor),Number(row.last)]){
-    if(!voices(scope,link).some(([g,m])=>db.prepare(`SELECT 1 FROM friend_notes n JOIN friends f USING(grant_id,member)
-        WHERE n.id=? AND n.grant_id=? AND n.member=? AND n.kind='经历' AND f.paused=0`).get(id,g,m))) return
+  const visible=voices(scope,link)
+  function resolve(id:number){
+    for(const [g,m] of visible){
+      const note=db.prepare(`SELECT n.id,n.at,n.body FROM friend_notes n JOIN friends f USING(grant_id,member)
+        WHERE n.id=? AND n.grant_id=? AND n.member=? AND n.kind='经历' AND f.paused=0`).get(id,g,m)
+      if(note)return {id:Number(note.id),at:Number(note.at),body:String(note.body),fromRoom:g!==scope[0]}
+    }
   }
-  const forward=/后来|然后|接下来|往后/.test(line)?true:/往前|更早|之前/.test(line)?false:row.direction==='forward'
-  const story=find(db,scope,link,forward,Number(row.last),row.related?Number(row.anchor):undefined)
-  if(!story) return {answer:forward?'再往后，我还没记下别的相关经历。':'再往前，我没找到别的相关经历。'}
-  const part:Part={story,anchor:Number(row.anchor),related:!!row.related,direction:forward?'forward':'backward'}
-  return {part,answer:(forward?'后来，':'更早一点，')+storyQuote(story)+'。'}
+  const first=resolve(Number(row.anchor))
+  const last=row.last===row.anchor?first:resolve(Number(row.last))
+  if(!first||!last)return
+  if(choice&&row.direction!=='choose')return
+  return {story:choice===1?first:last,anchor:first.id,direction:row.direction as Part['direction'],related:!!row.related}
 }

@@ -99,3 +99,25 @@ test('joint first-person events are recognized without converting guesses, reque
     assert.equal(extract(s),undefined,s)
   }
 })
+
+test('retrieve a single older event by participant, location and activity without joining unrelated evidence',t=>{
+  const d=new Directory(':memory:','test')
+  t.after(()=>d.close())
+  const now=Date.now()
+  d.redeem('dm','owner',d.issue('dm',now),now)
+  const f=d.friend(1,'owner',false)
+  f.observe('上周五我跟师傅猫在大阪通天阁吃了炸虾串','original',now-500000,0)
+  for(let i=0;i<160;i++)f.observe('我和鸭仔在大阪吃了火锅','new'+i,now-400000+i,0)
+  f.observe('我和师傅猫在无锡吃了大阪烧','other',now-2000,0)
+  f.observe('我在大阪拍了师傅猫的雕像','picture',now-1000,0)
+  const lookup=f.plan('我和师傅猫在大阪那次吃了什么？','ask',now)!
+  assert.match(lookup.run(),/炸虾串/)
+  assert.doesNotMatch(lookup.run(),/火锅|大阪烧|雕像/)
+  lookup.sent!()
+  const old=f.plan('那是什么时候？','when',now)!
+  assert.match(old.run(),/上周五/)
+  assert.equal(old.valid!(),true)
+  f.plan('更正自动记忆 #1：我昨天在广州吃了早茶','correct',now)!.run()
+  assert.equal(old.valid!(),false)
+  assert.doesNotMatch(f.plan('还记得大阪吃炸虾串那次吗？','ask2',now)!.run(),/炸虾串|火锅|雕像/)
+})

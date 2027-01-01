@@ -1,3 +1,4 @@
+import {eventQuestion,recallEvent} from './event-recall.ts'
 import {trimReaction} from './episode.ts'
 import { bondQuestion, bondReply, followThrough } from './bond.ts'
 import { initStory, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext } from './story.ts'
@@ -162,7 +163,11 @@ export class Friend{
       const saved=this.db.prepare('INSERT INTO friend_notes(grant_id,member,kind,subject,body,at) VALUES(?,?,?,?,?,?)').run(...this.scope,kind,subject,body,now)
       if(hidden) this.db.prepare('INSERT INTO note_privacy VALUES(?)').run(saved.lastInsertRowid)
       indexNote(this.db,saved.lastInsertRowid,this.scope[0],detail)
-      if(kind==='经历') tagNote(this.db,saved.lastInsertRowid,body)
+      if(kind==='经历'){
+        tagNote(this.db,saved.lastInsertRowid,body)
+        const id=Number(saved.lastInsertRowid)
+        shown(this.db,this.scope,now,{story:{id,at:now,body,fromRoom:false},anchor:id,direction:'detail',related:false})
+      }
       return ''
     })
   }
@@ -356,6 +361,20 @@ export class Friend{
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
+    const detailRequest=eventQuestion(q)
+    if(detailRequest){
+      if(this.profile()?.paused&&!detailRequest.implicit)return local('自动记忆暂停了，我先不翻以前的事。')
+      if(this.group)detailRequest.room=false
+      const lookup=()=>this.profile()?.paused?undefined:recallEvent(this.db,this.scope,
+        !this.group?this.links().current():undefined,detailRequest,now)
+      const result=lookup()
+      if(result)return {kind:result.follow?'story':'recall',run:()=>result.answer,
+        valid:()=>{
+          const current=lookup()
+          return current?.answer===result.answer&&current.part?.story.id===result.part?.story.id&&current.part?.anchor===result.part?.anchor
+        },
+        sent:()=>{if(result.part)shown(this.db,this.scope,now,result.part)}}
+    }
     if(bondQuestion.test(q)){
       if(this.profile()?.paused)return local('你已经暂停自动记忆，我先不翻以前的事。')
       const answer=()=>bondReply(this.db,this.scope,this.group?undefined:this.links().current(),q,this.verifiedRole())

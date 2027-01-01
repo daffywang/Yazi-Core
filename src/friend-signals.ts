@@ -1,4 +1,4 @@
-import {episode,uncertain,trimReaction} from './episode.ts'
+import {episode,uncertain,trimReaction,explanation} from './episode.ts'
 import { sensitive } from './gpt-route.ts'
 
 export const cast={
@@ -47,7 +47,10 @@ export function extract(line:string):Detail|undefined{
   const topic=/^(?:请)?(?:帮我)?(?:分析|解释|介绍|聊聊|聊一下|讲讲|查查|查询)(?:一下)?\s*([A-Za-z\p{Script=Han}][A-Za-z\p{Script=Han}0-9 .+-]{1,24})$/u.exec(line)
   if(topic) return {kind:'话题',subject:topic[1],body:'聊过'+topic[1]}
   if(uncertain.test(line))return
-  return simpleEvent(line)??episode(line)
+  const parts=explanation(line)
+  if(!parts)return
+  const detail=simpleEvent(parts.event)??episode(parts.event)
+  return detail&&parts.why?{...detail,body:line}:detail
 }
 
 function simpleEvent(line:string):Detail|undefined{

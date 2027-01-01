@@ -53,3 +53,23 @@ test('recovery file reader refuses symlinks, directories, empty files and oversi
   truncateSync(path,maxEnvelope+1)
   assert.throws(()=>readRecovery(path),/file/)
 })
+
+test('restored episodes answer detail questions offline without restoring an active conversation',async t=>{
+  const d=new Directory(':memory:','test'),fresh=new Directory(':memory:','test')
+  t.after(()=>{d.close();fresh.close()})
+  const now=Date.now()
+  for(const db of [d,fresh])db.redeem('dm','owner',db.issue('dm',now),now)
+  t.mock.method(globalThis,'fetch',async()=>assert.fail('unexpected network call'))
+  const wire=client(newSecret())
+  d.cloud.attach(wire.pub,true)
+  d.friend(1,'owner',false).observe('昨天我和鸭仔在长沙吃了米粉，因为下雨了，保密','note',now,0)
+  const {payload}=await d.cloud.exportFile(wire)
+  assert.doesNotMatch(payload,/长沙|米粉|下雨/)
+  await fresh.cloud.checkFile(wire,payload,true)
+  const f=fresh.friend(1,'owner',false)
+  assert.doesNotMatch(f.plan('那次为什么去的？','ask0',now)!.run(),/下雨/)
+  const start=f.plan('还记得长沙那次吗？','ask',now)!
+  assert.match(start.run(),/米粉/)
+  start.sent!()
+  assert.match(f.plan('那次为什么去的？','ask2',now)!.run(),/下雨/)
+})
