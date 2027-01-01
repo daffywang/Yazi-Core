@@ -161,3 +161,47 @@ test('the standby text responder uses the same first-person voice',async()=>{
   const env={AI:{run:async()=>({response:'Nie～小黑鸭在呢！'})}}
   assert.equal(await compose(env,{text:'来陪我说句话'}),'Nie～我在呢！')
 })
+
+test('offline introductions use verified roles before fuzzy memory, independent of model and private notes',async t=>{
+  const {send,calls,models}=setup(t)
+  await send(fake('cast','鸭仔，你还记得师傅猫和蛤蟆子是谁吗？'))
+  await send(fake('self','鸭仔，你还记得我是谁吗？','cat'))
+  await send({op:0,t:'C2C_MESSAGE_CREATE',d:{id:'one',content:'鸭仔，你还记得我是谁吗？',author:{user_openid:'owner'}}})
+  await send(fake('taste','鸭仔，你喜欢吃香菜吗？'))
+  const lines=calls.filter(c=>c.url.endsWith('/messages')).map(c=>c.body.content)
+  assert.equal(lines.length,4)
+  assert.match(lines[0],/蛤蟆子.*发小.*师傅猫.*女朋友/)
+  assert.match(lines[1],/^师傅猫/)
+  assert.match(lines[2],/^蛤蟆子/)
+  assert.match(lines[3],/不喜欢吃香菜/)
+  assert.equal(models.length,0)
+})
+
+test('a live coordinator reuses unexpired bot authorization, never retries a reply or persists rejected tokens',async()=>{
+  const {deliver,BotToken}=await import('../cloud/'+'standby.mjs')
+  const tokens=new BotToken()
+  let get=0,send=0,status=200,seconds=300
+  const transport=async(url:string,req:RequestInit)=>{
+    if(url.includes('getAppAccessToken')){
+      get++
+      return Response.json({access_token:'test-'+get,expires_in:String(seconds)})
+    }
+    assert.equal(new Headers(req.headers).get('Authorization'),'QQBot test-'+get)
+    send++
+    return new Response(null,{status})
+  }
+  const run=()=>deliver({},{appId:'demo'},{text:'你还记得我是谁吗？',role:'师傅猫',target:'foo',id:String(send)},transport,
+    undefined,()=>false,{answer(){throw Error('should not need private data')},touch(){}},tokens)
+  assert.equal(await run(),'sent')
+  assert.equal(await run(),'sent')
+  assert.equal(get,1)
+  status=401
+  assert.equal(await run(),'send_error')
+  assert.equal(send,3)
+  status=200
+  seconds=5
+  assert.equal(await run(),'sent')
+  assert.equal(await run(),'sent')
+  assert.equal(get,3)
+  assert.equal(JSON.stringify(tokens),'{}')
+})

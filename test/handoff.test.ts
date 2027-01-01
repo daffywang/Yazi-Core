@@ -142,3 +142,26 @@ test('Mac diagnostics use their own proof and distinguish handoff from a success
   assert.match(output[3],/云端回复已获 QQ 接受.*1200 ms/)
   assert.equal(a.relayed(),false)
 })
+
+test('offline drill needs a live Mac then two fresh cloud receipts after confirmed disconnect',async()=>{
+  const {drill}=await import('../src/qq-relay.ts')
+  const at=Date.now()
+  const msg={at:at+1,outcome:'sent',ms:10}
+  const live={connected:true,revoked:false,callback:true,memory:{ready:true},checkedAt:at,dm:msg,group:msg}
+  const off={...live,connected:false,checkedAt:at+200}
+  const check=(phase:string,s:typeof live)=>drill(phase,async()=>s,async()=>{})
+  assert.equal((await check('preflight',live)).ok,true)
+  assert.equal((await check('preflight',{...live,callback:false})).ok,false)
+  assert.equal((await check('preflight',{...live,memory:{ready:false}})).ok,false)
+  assert.equal((await check('baseline',live)).ok,false)
+  assert.equal((await check('baseline',off)).line,'YAZI_START='+(at+200))
+  const start=String(at)
+  for(const invalid of [live,{...off,dm:{...msg,at}},{...off,group:{...msg,outcome:'mac'}},
+    {...off,checkedAt:at+900001},{...off,revoked:true}])
+    assert.equal((await check(start,invalid)).ok,false)
+  assert.equal((await check(start,off)).ok,true)
+  let tries=0
+  const delayed=await drill(start,async()=>++tries===1?{...off,dm:null}:off,async()=>{})
+  assert.equal(delayed.ok,true)
+  assert.equal(tries,2)
+})

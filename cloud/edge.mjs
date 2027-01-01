@@ -2,7 +2,7 @@ import { managed,resolved,forgetPair } from './mac-pair.mjs'
 import { createHash } from 'node:crypto'
 import { StandbyMemory } from './continuity.mjs'
 import { DurableObject } from 'cloudflare:workers'
-import { configuration,deliver } from './standby.mjs'
+import { configuration,deliver,BotToken } from './standby.mjs'
 import { Dispatch } from './dispatch.mjs'
 import { Conversation } from './conversation.mjs'
 export {default} from './standby.mjs'
@@ -11,6 +11,7 @@ export {default} from './standby.mjs'
 // reach this object. Hibernation preserves the socket, not raw QQ payloads.
 export class QQCoordinator extends DurableObject {
   dispatches=new Dispatch()
+  #tokens=new BotToken()
   revoked=false
   constructor(ctx,env){
     super(ctx,env)
@@ -59,6 +60,7 @@ export class QQCoordinator extends DurableObject {
   }
   async revoke(){
     this.revoked=true
+    this.#tokens.clear()
     await this.ctx.storage.put('revoked',true)
     for(const mac of this.ctx.getWebSockets('mac'))mac.close(1008,'policy changed')
     this.memory?.clear()
@@ -82,7 +84,7 @@ export class QQCoordinator extends DurableObject {
       if(result==='mac')this.sessions.clear(msg.bucket)
       if(result!=='offline')return result
       if(await this.ctx.storage.get('revoked'))return 'denied'
-      return deliver(this.active,this.policy,msg,fetch,this.sessions,()=>this.revoked,this.memory)
+      return deliver(this.active,this.policy,msg,fetch,this.sessions,()=>this.revoked,this.memory,this.#tokens)
     })
   }
   async alarm(){

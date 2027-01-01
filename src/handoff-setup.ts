@@ -20,7 +20,7 @@ export async function provision(access:Directory,creds:Credentials,ask=input,req
   const ready=await request(standbyURL+'/health',{redirect:'error',signal:AbortSignal.timeout(12000)})
   if(!ready.ok)throw Error('standby-status')
   const state=await ready.json()
-  if(state.service!==worker||!['4.1','4.1.1'].includes(state.version))throw Error('standby-status')
+  if(state.service!==worker||!['4.1','4.1.1','4.1.2'].includes(state.version))throw Error('standby-status')
   if(state.configured){
     const check=await inspectRelay(creds,access,request)
     if(!check.revoked&&check.memory&&check.callback)return

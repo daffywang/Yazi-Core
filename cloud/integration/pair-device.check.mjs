@@ -32,6 +32,8 @@ test('approved device only, encrypted single enrollment, challenge, relay, revok
     headers:{Authorization:'Bearer '+proof(secret,scope(policyDigest(policy)))}})
   const inspect=async()=>{const res=await auth('/inspect',inspection);expect(res.status).toBe(200);return res.json()}
   const before=await inspect()
+  expect(state.release).toBe('4.1.2')
+  expect(Number.isSafeInteger(before.checkedAt)).toBe(true)
   expect(before.pairedRoute).toBe(policy.route)
   expect(before.callback).toBe(false)
   expect(before.memory).toBeTruthy()

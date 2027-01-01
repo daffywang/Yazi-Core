@@ -71,3 +71,37 @@ test('online rechecks the job after runtime selection without reinstalling over 
   writeFileSync(join(b.root,'remaining'),'1\n')
   assert.match(b.run('--online'),/stub-npm ci/)
 })
+
+test('offline drill refuses unready configurations and restores the agent on success, failure or EOF',t=>{
+  const {root,env}=fixture(t)
+  const script=join(root,'scripts','mac-v41.sh')
+  const testScript=readFileSync(new URL('../scripts/mac-v41.sh',import.meta.url),'utf8')
+    .replace('! -t 0','1 == 0').replaceAll(' </dev/tty','')
+  writeFileSync(script,testScript)
+  writeFileSync(join(root,'scripts','mac-qq.sh'),`
+    echo "$1 \${YAZI_DRILL:-}" >>"$HOME/calls"
+    case "$1" in
+      --status) echo '后台已加载 · QQ 自动接管 · 单一回调入口' ;;
+      --standby-status)
+        case "$YAZI_DRILL" in
+          preflight) [[ "$MODE" != "unready" ]] ;;
+          baseline) echo 'YAZI_START=1798779298898' ;;
+          1798779298898) [[ "$MODE" == "success" ]] ;;
+          *) exit 3 ;;
+        esac ;;
+      --stop|--online) exit 0 ;;
+      *) exit 3 ;;
+    esac
+  `)
+  for(const MODE of ['success','failure','unready','cancel']){
+    writeFileSync(join(root,'calls'),'')
+    const done=spawnSync('/bin/bash',[script,'--test-offline'],{env:{...env,MODE},encoding:'utf8',input:MODE==='cancel'?'\n':'\n\n'})
+    assert.equal(done.status===0,MODE==='success',done.stderr+done.stdout)
+    const log=readFileSync(join(root,'calls'),'utf8')
+    if(MODE==='unready')assert.doesNotMatch(log,/--stop|--online/)
+    else{
+      assert.match(log,/--stop [\s\S]*--standby-status baseline[\s\S]*--online \n$/)
+      assert.equal(log.match(/--online/g)?.length,1)
+    }
+  }
+})

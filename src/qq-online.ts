@@ -25,7 +25,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v4.1.1'
+const release='鸭仔 v4.1.2'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -231,8 +231,9 @@ async function main(){
     if(!res.ok) throw Error('standby-status')
     const state=await res.json()
     if(state.service!=='yazi-qq-standby') throw Error('standby-status')
-    console.log('QQ 备用服务 v'+state.version+' · '+(state.configured?'已配置':'未配置 QQ 回调凭据'))
+    console.log('QQ 备用服务 v'+(state.release??state.version)+' · '+(state.configured?'已绑定 QQ 凭据':'未配置 QQ 回调凭据'))
     if(!state.automatic){
+      if(process.env.YAZI_DRILL)process.exitCode=1
       console.log(state.configured?'使用手动模式，请在 QQ 验证回调和回复。':'尚未启用自动接管。Mac 直连不受影响。')
       return
     }
@@ -310,7 +311,14 @@ async function main(){
       return
     }
     if(command==='--standby-status'){
-      for(const line of await diagnose(creds,access))console.log(line)
+      const phase=process.env.YAZI_DRILL
+      if(phase){
+        const {drill}=await import('./qq-relay.ts')
+        if(!access.relayed()||policyChanged(access,creds.appId))throw Error('handoff-identity')
+        const report=await drill(phase,()=>inspectRelay(creds,access))
+        console.log(report.line)
+        if(!report.ok)process.exitCode=1
+      }else for(const line of await diagnose(creds,access))console.log(line)
       return
     }
     if(command==='--handoff-prepare'){

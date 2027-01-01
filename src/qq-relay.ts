@@ -121,3 +121,39 @@ export async function diagnose(creds:Creds,access:Directory,request=fetch){
     '交给 Mac 后的实际回复结果和生成耗时请看 --status。'
   ]
 }
+
+type DrillState={
+  checkedAt?:number,revoked:boolean,callback:boolean,connected:boolean,
+  memory?:{ready:boolean},dm?:Diagnostic|null,group?:Diagnostic|null
+}
+// Both the cutoff and receipt times come from the Worker. A past success,
+// a handoff to a live Mac or only one working channel cannot pass this test.
+export async function drill(phase:string,read:()=>Promise<DrillState>,
+  pause:()=>Promise<void>=()=>new Promise(r=>setTimeout(r,1500))){
+  const fail=(line:string)=>({ok:false,line})
+  const cutoff=Number(phase)
+  if(!['preflight','baseline'].includes(phase)&&!/^\d{13}$/.test(phase))
+    return fail('测试起点无效，请重新运行离线测试。')
+  let line='尚未确认 Mac 已离线。'
+  for(let i=0;i<6;i++){
+    if(i)await pause()
+    const s=await read()
+    if(typeof s.checkedAt!=='number'||!Number.isSafeInteger(s.checkedAt)||!s.callback||s.revoked||!s.memory?.ready)
+      return fail('回调或记忆尚未就绪，请先完成接管配置和首次同步。')
+    if(phase==='preflight')return s.connected?{ok:true,line:'回调、记忆和 Mac 连接已就绪。'}:
+      fail('请在原 Mac 后台已连接时开始测试。')
+    if(phase==='baseline'){
+      if(!s.connected)return {ok:true,line:'YAZI_START='+s.checkedAt}
+      continue
+    }
+    if(s.connected)return fail('Mac 已重新连上，本轮无法证明离线接管。')
+    const now=s.checkedAt
+    if(cutoff>=now||now-cutoff>900000)return fail('测试已过期，请重新运行。')
+    const sent=(d?:Diagnostic|null)=>d?.outcome==='sent'&&d.at>cutoff&&d.at<=now
+    const dm=sent(s.dm),group=sent(s.group)
+    const describe=(d?:Diagnostic|null)=>!d||d.at<=cutoff?'未见新回执':routes[d.outcome]??'结果待确认'
+    line='私聊 · '+describe(s.dm)+'\n群聊 · '+describe(s.group)
+    if(dm&&group)return {ok:true,line:line+'\n离线测试通过 · 两路新回复均获 QQ 接受。'}
+  }
+  return fail(line+'\n未通过离线测试，请核对事件订阅、授权成员和两路回执。')
+}

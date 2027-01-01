@@ -8,6 +8,39 @@ if [[ "$(uname -s)" != Darwin || ! -t 0 ]]; then
   echo "请在已经配对的 Mac 上用交互式终端运行。"
   exit 1
 fi
+if [[ "${1:-}" == "--test-offline" ]]; then
+  # Only restart an agent we actually saw connected. Never touch QQ settings.
+  status="$(qq --status)"
+  if ! grep -q '后台已加载' <<<"$status" || ! grep -q 'QQ 自动接管 · 单一回调入口' <<<"$status"; then
+    echo "请先在原 Mac 上启用自动接管并确认后台运行。"
+    exit 1
+  fi
+  YAZI_DRILL=preflight qq --standby-status
+  echo "接下来会暂时停止 Mac 后台。测试完成或按 Ctrl+C 后会尝试恢复。"
+  read -r -p "请打开手机 QQ，准备好后按回车 " </dev/tty
+  restore_mac(){
+    trap - EXIT INT TERM HUP
+    echo "正在恢复 Mac 后台。"
+    if ! qq --online; then
+      echo "Mac 重启未确认，请运行 bash scripts/mac-qq.sh --online 检查。"
+      exit 1
+    fi
+  }
+  trap restore_mac EXIT
+  trap 'exit 130' INT TERM HUP
+  qq --stop
+  if ! mark="$(YAZI_DRILL=baseline qq --standby-status)"; then
+    echo "$mark"
+    exit 1
+  fi
+  start="$(sed -n 's/^YAZI_START=//p' <<<"$mark")"
+  [[ "$start" =~ ^[0-9]{13}$ ]] || { echo "未取得云端测试起点。"; exit 1; }
+  echo "现在请用手机私聊问「鸭仔，你还记得我们在无锡过圣诞节发生了什么吗？」"
+  echo "再在授权群里直接发「鸭仔，你还记得师傅猫和蛤蟆子是谁吗？」"
+  read -r -p "收到两条回复，或未收到想检查结果时，按回车（15 分钟内） " </dev/tty
+  YAZI_DRILL="$start" qq --standby-status
+  exit 0
+fi
 if [[ "${1:-}" != "--resume" ]]; then
   status="$(qq --status)"
   # An older launch agent cannot serialize the new album. Quiesce it before
@@ -61,5 +94,5 @@ if ! qq --handoff-on; then
   exit 1
 fi
 qq --standby-status
-echo "请在私聊和群聊各发一次消息。要模拟关机，可先运行 bash scripts/mac-qq.sh --stop，测试后用 --online 重启。"
+echo "请在私聊和群聊各发一次消息。模拟关机并自动恢复可运行 bash scripts/mac-v41.sh --test-offline。"
 echo "使用 bash scripts/mac-qq.sh --standby-status 核对两路结果。请保留恢复密钥。"
