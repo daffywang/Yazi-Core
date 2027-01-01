@@ -219,7 +219,7 @@ export class Friend{
       this.db.prepare('UPDATE friends SET revision=revision+1 WHERE grant_id=? AND member=?').run(...this.scope)
       return this.db.prepare('DELETE FROM friend_notes WHERE grant_id=? AND member=? AND id=?').run(...this.scope,id).changes?'已忘记这条自动记忆。':'没有找到这条自动记忆。'
     })
-    const q=line.replace(/[呀吗呢啊？?！!。~～ ]+$/,'')
+    const q=line.replace(/\s+/g,'').replace(/[呀吗呢啊？?！!。~～ ]+$/,'')
     if(/^(?:那|你(?:还)?记得|还记得|知道|你知道|你认识)?我(?:在群里)?(?:是谁|叫什么(?:名字)?|的名字|是你(?:的)?谁)?$/.test(q)&&q!=='我'){
       const name=this.name(),alias=this.mine()
       if(!name) return local('还没确认你的称呼呢，可以告诉我「我叫小林」。')
@@ -236,7 +236,8 @@ export class Friend{
       const who=q.replace(/^(?:你(?:还)?(?:记得|知道)|请问)/,'')
       const pair=/^(.{1,12}?)(?:和|跟|与|、)(.{1,12}?)(?:是|有)?(?:什么关系|谁|什么人)$/.exec(who)
       const find=(label:string)=>contacts.find(c=>[c.alias,c.role].some(a=>matches(label,a)))
-      if(pair&&find(pair[1])&&find(pair[2])&&find(pair[1])!==find(pair[2])){
+      const first=pair&&find(pair[1]),second=pair&&find(pair[2])
+      if(first&&second&&first!==second){
         const cat=contacts.find(c=>c.role==='师傅猫')!,frog=contacts.find(c=>c.role==='蛤蟆子')!
         return local(cat.alias+' 是师傅猫，'+frog.alias+' 是蛤蟆子。师傅猫是蛤蟆子的女朋友，他们都是我的好朋友。')
       }
