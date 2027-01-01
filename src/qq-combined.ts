@@ -1,4 +1,5 @@
 import { timings, measure, elapsed } from './reply-timing.ts'
+import { archiveCommand } from './memory-archive.ts'
 import { linkToken, linkMessage } from './linked-memory.ts'
 import { clean } from './friend-signals.ts'
 import type { Sheets } from './character-sheets.ts'
@@ -151,7 +152,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
       }
       const direct=group?.mentioned||reason==='name'
-      const drawing=access?drawingRequest(event.text,!!event.photo):undefined
+      const archive=archiveCommand.test(clean(event.text))
+      const drawing=access&&!archive?drawingRequest(event.text,!!event.photo):undefined
       const artFollow=group&&!direct&&drawing&&'repeat' in drawing&&drawing.repeat&&
         art.hasContext(grant.id,event.sender,access!.policy(now)?.version??-1,rule?.id)
       if(group&&drawing&&!direct&&!artFollow) return 'ignored'
@@ -162,7 +164,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
       // Link codes and commands never enter a model, search, image or social prompt.
       if(linkToken.test(text)&&!(plain&&group&&direct&&/^确认关联\s+L-[a-f0-9]{16}$/i.test(clean(event.text)))) return 'ignored'
-      if(linkMessage.test(clean(event.text))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return 'ignored'
+      if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return 'ignored'
       let revision=friend?.revision()
       let verified=friend?.verifiedRole()
       let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined

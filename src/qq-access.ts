@@ -113,6 +113,10 @@ export class Directory {
       JOIN delivery d ON d.grant_id=t.grant_id AND d.seq=t.seq JOIN grants g ON g.id=t.grant_id
       WHERE g.app=? AND t.grant_id=?`).get(this.app,id) as Timing|undefined
   }
+  memoryCount(id:number){
+    return Number(this.db.prepare(`SELECT count(*) AS count FROM friend_notes n
+      JOIN grants g ON g.id=n.grant_id WHERE g.id=? AND g.app=?`).get(id,this.app)?.count??0)
+  }
   delivery(id:number){
     return this.db.prepare(`SELECT d.at,d.state FROM delivery d JOIN grants g ON d.grant_id=g.id
       WHERE g.app=? AND g.id=?`).get(this.app,id) as {at:number,state:Delivery}|undefined

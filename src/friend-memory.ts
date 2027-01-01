@@ -1,7 +1,8 @@
-import { initLinks, linkedMemory, linkMessage, roomNotes, suitablePreference, type SharedNote } from './linked-memory.ts'
+import { initLinks, linkedMemory, linkMessage, suitablePreference, type Link } from './linked-memory.ts'
+import { initArchive, indexNote, readNotes, archiveCommand, pageOffset, type Note, type Query } from './memory-archive.ts'
 import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { cast, clean, duckReply, extract, forgetName, introduction, isRole, safeName, type Detail } from './friend-signals.ts'
+import { cast, clean, duckReply, extract, forgetName, introduction, isRole, safeName } from './friend-signals.ts'
 
 export function initFriends(db:DatabaseSync){
   db.exec(`
@@ -31,11 +32,11 @@ export function initFriends(db:DatabaseSync){
     );
   `)
   initLinks(db)
+  initArchive(db)
 }
 
 type Contact={role:string,alias:string,member:string|null}
 type Profile={name:string|null,paused:number,revision:number}
-type Note=Detail&{id:number,at:number}
 export type Action={kind:'intro'|'manage'|'recall'|'unresolved'|'persona',run:()=>string}
 const roles=['师傅猫','蛤蟆子']
 const privateSuffix=/[，, ]+(?:保密|这件事保密|别告诉别人|不要告诉别人|别说出去)$/
@@ -134,10 +135,6 @@ export class Friend{
       return perform()
     })
   }
-  private notes(){
-    return this.db.prepare('SELECT id,kind,subject,body,at FROM friend_notes WHERE grant_id=? AND member=? ORDER BY id DESC LIMIT 120')
-      .all(...this.scope) as Note[]
-  }
   observe(line:string,event:string,now:number,revision:number){
     const plain=clean(line)
     const confidential=!this.group&&privateSuffix.test(plain)
@@ -150,29 +147,23 @@ export class Friend{
       if(kind==='喜欢'||kind==='不喜欢'){
         hidden=hidden||!!this.db.prepare('SELECT 1 FROM friend_notes n JOIN note_privacy p ON p.id=n.id WHERE n.grant_id=? AND n.member=? AND n.subject=?').get(...this.scope,subject)
         this.db.prepare("DELETE FROM friend_notes WHERE grant_id=? AND member=? AND kind IN ('喜欢','不喜欢') AND subject=?").run(...this.scope,subject)
-      }else{
+      }else if(kind==='话题'){
         this.db.prepare('DELETE FROM friend_notes WHERE grant_id=? AND member=? AND body=?').run(...this.scope,body)
       }
       const saved=this.db.prepare('INSERT INTO friend_notes(grant_id,member,kind,subject,body,at) VALUES(?,?,?,?,?,?)').run(...this.scope,kind,subject,body,now)
       if(hidden) this.db.prepare('INSERT INTO note_privacy VALUES(?)').run(saved.lastInsertRowid)
-      this.db.prepare('DELETE FROM friend_notes WHERE id IN (SELECT id FROM friend_notes WHERE grant_id=? AND member=? ORDER BY id DESC LIMIT -1 OFFSET 120)').run(...this.scope)
+      indexNote(this.db,saved.lastInsertRowid,this.scope[0],detail)
       return ''
     })
   }
   hints(question:string){
     if(this.profile()?.paused) return []
     const name=this.name()
-    const items=this.notes().filter(r=>related(question,r)).slice(0,2)
-    const hints=items.map(r=>'对方曾说「'+r.body+'」')
     const link=!this.group&&this.links().current()
-    if(link&&hints.length<2){
-      for(const row of roomNotes(this.db,link)){
-        if(related(question,row)){
-          hints.push(groupLine(row))
-          if(hints.length>=2) break
-        }
-      }
-    }
+    const query={match:question,limit:2}
+    const candidates=readNotes(this.db,this.scope,query)
+    if(link) candidates.push(...readNotes(this.db,{link},query))
+    const hints=candidates.sort(newestRelevant).slice(0,2).map(r=>r.mine===null?'对方曾说「'+r.body+'」':groupLine(r))
     return [...(name?['当前说话人叫'+name]:[]),...hints]
   }
   private introduce(name:string,explicit:boolean,now:number){
@@ -192,25 +183,53 @@ export class Friend{
     if(explicit) return '记住啦，以后叫你'+name+'。'
     return 'Nie～'+(isRole(name)?cast[name].hello:'你好，'+name+'！我叫鸭仔，记住你啦。')
   }
-  private recall(q:string){
-    const items=this.notes()
-    const name=this.name()
-    const intro=name?name+'，':''
+  private recall(q:string,link?:Link){
+    const target=link&&!/我们|我.{0,8}(?:和|跟|与)(?:师傅猫|蛤蟆子)|(?:师傅猫|蛤蟆子)(?:和|跟|与)我|咱/.test(q)?this.contacts().find(c=>q.includes(c.role)||q.toLowerCase().startsWith(c.alias.toLowerCase())):undefined
+    const roomOnly=!!link&&(/群里|群聊|群中/.test(q)||!!target)
+    const room=link?{link,role:target?.role,mineOnly:!target&&!/谁|大家/.test(q)}:undefined
     const prefs=/喜欢|爱吃|偏好|讨厌|忌口|不吃/.test(q)
-    const kinds=prefs?items.filter(r=>r.kind==='喜欢'||r.kind==='不喜欢'):
-      /聊了|讨论|聊过|谈过/.test(q)?items.filter(r=>r.kind==='话题'):
-      /带|拿|送|经历|做了|一起|去哪|发生|玩了|去了/.test(q)?items.filter(r=>r.kind==='经历'):items
-    let selected=kinds.filter(r=>related(q,r))
+    const kinds:Query['kinds']=prefs?['喜欢','不喜欢']:/聊了|讨论|聊过|谈过/.test(q)?['话题']:
+      /带|拿|送|经历|做了|一起|去哪|发生|玩了|去了|吃了/.test(q)?['经历']:undefined
+    const oldest=/最早|最初|第一次/.test(q)
+    const limit=oldest||/上次|最近一次|刚才/.test(q)?1:3
+    const lookup=(filter:Partial<Query>)=>{
+      const query={limit,oldest,kinds,...filter}
+      const rows=roomOnly?[]:readNotes(this.db,this.scope,query)
+      if(room) rows.push(...readNotes(this.db,room,query))
+      return rows.sort(oldest?(a,b)=>b.score-a.score||a.id-b.id:newestRelevant).slice(0,limit)
+    }
+    let selected=lookup({match:q})
     if(!selected.length){
+      // A named place that has no matching note must not silently become
+      // the most recent unrelated outing.
+      if(/(?:在|去过|去了)(?:[\p{Script=Han}A-Za-z]{2,16}?)(?:一起|那次|那天|那年|吃|玩|做|看|拍|发生|的事)/u.test(q)) return
       if(prefs&&!/(什么|啥|哪些|哪种)(?:东西|食物|好吃的)?(?:[呀啊吗呢？?！!。~～ ]*)$/.test(q)) return
-      if(/(?:还)?记得.{1,24}(?:那件事|这件事|的事|吗|[?？])/.test(q)&&!/[哪什啥]|上次|之前|最近|刚才/.test(q)) return
-      selected=prefs?kinds.filter(r=>r.kind===(/不喜欢|不吃|讨厌|忌口/.test(q)?'不喜欢':'喜欢')):
-        /带|拿|送/.test(q)?kinds.filter(r=>/带|拿|送/.test(r.body)):
-        /一起/.test(q)?kinds.filter(r=>/一起|咱|我们|和你|跟你/.test(r.body)):kinds
+      if(/(?:还)?记得.{1,40}(?:那件事|这件事|的事|吗|[?？])/.test(q)&&!/[哪什啥]|上次|之前|最近|刚才/.test(q)) return
+      if(roomOnly&&!/什么|啥|哪|谁/.test(q)) return
+      selected=lookup(prefs?{kinds:[/不喜欢|不吃|讨厌|忌口/.test(q)?'不喜欢':'喜欢']}:
+        /带|拿|送/.test(q)?{shape:'gift'}:/一起/.test(q)?{shape:'together'}:{})
     }
     if(!selected.length) return
-    const lines=selected.slice(0,/上次|最近一次|刚才/.test(q)?1:3).map(r=>r.kind==='话题'?'我们'+r.body:'你说过「'+r.body+'」')
-    return intro+lines.join('，')+'。'
+    const name=this.name()
+    const lines=selected.map(r=>r.mine!==null?groupLine(r):r.kind==='话题'?'我们'+r.body:'你说过「'+r.body+'」')
+    return (name?name+'，':'')+lines.join('。')+'。'
+  }
+  private browse(line:string){
+    const list=/^((?:我的|查看)(?:自动记忆|共同回忆)|群聊回忆)(?:\s+(\d+))?$/.exec(line)
+    const search=/^查(?:询|看|找)?(群聊)?回忆[：:\s]+(.+?)(?:\s+第(\d+)页)?$/.exec(line)
+    if(!list&&!search) return '可以发「我的自动记忆」翻页，或发「查回忆 大阪」按关键词找。'
+    const page=Math.max(1,Number(list?.[2]??search?.[3]??1))
+    const offset=pageOffset(page)
+    if(offset===undefined) return '页码太大，请换一个页码。'
+    const shared=!!search?.[1]||list?.[1]==='群聊回忆'
+    const link=shared&&!this.group?this.links().current():undefined
+    if(shared&&!link) return this.group?'请到已关联的本人私聊查看群聊回忆。':'先在这里发「关联群身份 师傅猫」或「关联群身份 蛤蟆子」，完成群账号关联。'
+    const rows=readNotes(this.db,link?{link}:this.scope,{contains:search?.[2],offset,limit:8})
+    const next=search?'查'+(shared?'群聊':'')+'回忆 '+search[2]+' 第'+(page+1)+'页':list![1]+' '+(page+1)
+    const more=rows.length>7?'\n下一页发「'+next+'」。':''
+    const header=search?'查找回忆':shared?'群聊回忆':'自动记忆'+(this.profile()?.paused?'已暂停':'已开启')+'。'+(this.name()?'称呼为'+this.name()+'。':'')
+    const summary=rows.slice(0,7).map(r=>(shared?'':'#'+r.id+' ')+new Date(r.at).toLocaleDateString('zh-CN')+' '+(shared?groupLine(r):r.body))
+    return header+(rows.length?'\n'+summary.join('\n')+more:search?'，没有找到匹配的记录。':'还没有这页记录。')
   }
 
   plan(raw:string,event:string,now:number):Action|undefined{
@@ -227,14 +246,7 @@ export class Friend{
     const intro=introduction(line)
     if(intro) return intro.invalid?local('没有保存。请用简短的个人称呼。','manage'):
       write(()=>this.introduce(intro.name,!!intro.explicit,now),intro.explicit?'manage':'intro')
-    const browse=/^(?:我的|查看)(?:自动记忆|共同回忆)(?:\s+(\d{1,3}))?$/.exec(line)
-    if(browse){
-      const page=Math.max(1,Number(browse[1]||1))
-      const notes=this.notes().slice((page-1)*7)
-      return local('自动记忆'+(this.profile()?.paused?'已暂停':'已开启')+'。'+(this.name()?'称呼为'+this.name()+'。':'')+
-        (notes.length?'\n'+notes.slice(0,7).map(r=>'#'+r.id+' '+new Date(r.at).toLocaleDateString('zh-CN')+' '+r.body).join('\n'):'还没有这页记录。')+
-        (notes.length>7?'\n下一页发「我的自动记忆 '+(page+1)+'」。':''),'manage')
-    }
+    if(archiveCommand.test(line)) return local(this.browse(line),'manage')
     const toggle=/^(暂停|关闭|开启|恢复)自动记忆$/.exec(line)
     if(toggle) return write(()=>{
       const paused=Number(/暂停|关闭/.test(toggle[1]))
@@ -249,7 +261,7 @@ export class Friend{
     })
     const del=/^(?:删除|忘掉|忘记)(?:自动记忆\s*#?(\d{1,12})|刚才那件事|上一条自动记忆)$/.exec(line)
     if(del) return write(()=>{
-      const id=Number(del[1]||this.notes()[0]?.id||0)
+      const id=Number(del[1]||readNotes(this.db,this.scope,{limit:1})[0]?.id||0)
       this.db.prepare('UPDATE friends SET revision=revision+1 WHERE grant_id=? AND member=?').run(...this.scope)
       return this.db.prepare('DELETE FROM friend_notes WHERE grant_id=? AND member=? AND id=?').run(...this.scope,id).changes?'已忘记这条自动记忆。':'没有找到这条自动记忆。'
     })
@@ -287,51 +299,29 @@ export class Friend{
       return local('哎呀，'+(this.verifiedRole()??'')+'别生我的气嘛。刚才哪句话惹你不开心了？我好好听。','persona')
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
-    if(!this.group&&/^群聊回忆(?:\s+\d{1,3})?$/.test(line)){
-      if(!link) return local('先在这里发「关联群身份 师傅猫」或「关联群身份 蛤蟆子」，完成群账号关联。','manage')
-      const page=Math.max(1,Number(line.slice(4).trim()||1))
-      const rows=roomNotes(this.db,link).slice((page-1)*7,page*7+1)
-      return local(rows.length?rows.slice(0,7).map(groupLine).join('\n')+(rows.length>7?'\n下一页发「群聊回忆 '+(page+1)+'」。':''):'暂时没有这页群聊回忆。','manage')
+    const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
+    if(link&&this.group&&!this.profile()?.paused){
+      const idea=suitablePreference(this.db,link,line)
+      if(idea) return local(idea,'persona')
     }
-    if(link&&!this.profile()?.paused){
-      if(this.group){
-        const idea=suitablePreference(this.db,link,line)
-        if(idea) return local(idea,'persona')
-      }else if(/什么|哪|谁|啥|吗|[?？]/.test(line)&&/记得|喜欢|爱吃|上次|之前|群里|群聊|刚才|带了|送了|一起/.test(line)&&!/(?:私聊|秘密|保密|单独|私下)/.test(line)){
-        const target=this.contacts().find(c=>q.includes(c.role)||q.toLowerCase().startsWith(c.alias.toLowerCase()))
-        const groupOnly=/群里|群聊|群中/.test(q)||!!target
-        if(groupOnly||/我|咱/.test(q)){
-          const notes=roomNotes(this.db,link).filter(r=>target?r.role===target.role:/谁|大家/.test(q)||r.mine)
-          const mine=groupOnly?[]:this.notes()
-          const filter=(r:Detail)=>/喜欢|爱吃/.test(q)?r.kind===(/不喜欢|不爱吃/.test(q)?'不喜欢':'喜欢'):
-            /带|拿|送/.test(q)?/带|拿|送/.test(r.body):/聊过|聊了/.test(q)?r.kind==='话题':
-            /一起|经历|做了|去了|发生/.test(q)?r.kind==='经历':true
-          const all=[...notes,...mine].filter(filter).sort((a,b)=>b.at-a.at)
-          const hits=all.filter(r=>related(q,r))
-          const best=hits.length?hits:/什么|啥|哪|谁/.test(q)?all:[]
-          if(best.length) return local(best.slice(0,/上次|刚才/.test(q)?1:3).map(r=>'mine' in r?groupLine(r):'这里你说过「'+r.body+'」').join('。'))
-          if(groupOnly) return local('群里这件事我还没记下来。','unresolved')
-        }
-      }
+    if(linkedDM&&/什么|哪|谁|啥|吗|[?？]/.test(line)&&/记得|喜欢|爱吃|上次|之前|群里|群聊|刚才|带了|送了|一起/.test(line)&&
+      (/群里|群聊|群中/.test(q)||this.contacts().some(c=>q.includes(c.role)||q.toLowerCase().startsWith(c.alias.toLowerCase())))){
+      const answer=this.recall(line,linkedDM)
+      return answer?local(answer):local('这件事我还没记下来。','unresolved')
     }
     const food=duckReply(line)
     if(food) return local(food,'persona')
-    if(/^(?:(?:那|你|你还|还)?记得|我们(?:上次|之前|一起)|咱(?:俩|们)(?:上次|之前|一起)|我(?:和你|跟你|上次|之前|刚才|最喜欢|喜欢|偏好|不喜欢|不爱吃|爱吃|带了|拿了|送了))/.test(line)&&
+    if(/^(?:(?:那|你|你还|还)?记得|你记不记得|我(?:和|跟|与)(?:师傅猫|蛤蟆子)(?:第一次|以前|上次|那次|之前)|我们(?:上次|之前|一起|最早|第一次|以前|那次|那年|在)|咱(?:俩|们)(?:上次|之前|一起)|我(?:和你|跟你|第一次|最早|上次|之前|刚才|最喜欢|喜欢|偏好|不喜欢|不爱吃|爱吃|带了|拿了|送了))/.test(line)&&
       /什么|哪|谁|多少|啥|吗|[?？]/.test(line)){
-      const answer=this.recall(line)
+      const answer=this.recall(line,linkedDM)
       if(answer) return local(answer)
       return local('这件事我还没有记下来，不敢乱猜。','unresolved')
     }
   }
 }
 
-function groupLine(row:SharedNote){
+function groupLine(row:Note){
   return '群里'+(row.mine?'你':row.role??'一位群友')+(row.kind==='话题'?row.body:'说过「'+row.body+'」')
 }
 
-function related(question:string,note:Detail){
-  const s=note.subject.toLowerCase(),q=question.toLowerCase()
-  if(s.length<2) return q.includes(s)
-  for(let i=0;i<s.length-1;i++) if(q.includes(s.slice(i,i+2))) return true
-  return false
-}
+function newestRelevant(a:Note,b:Note){return b.score-a.score||b.id-a.id}

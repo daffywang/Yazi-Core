@@ -50,11 +50,19 @@ export function extract(line:string):Detail|undefined{
   if(joint) return {kind:'经历',subject:joint[1],body:line}
   const milestone=/^(?:今天|昨天|刚才)?我(?:今天|昨天|刚刚|终于|刚|这次)?(?:在)?([\p{Script=Han}a-zA-Z0-9]{0,12}(?:卡丁车|比赛|决赛|考试|马拉松|跑圈|圈速|单圈|项目|作品|演出))[\p{Script=Han}0-9]{0,6}(?:拿了|拿到|得了|赢了|完成了|通过了|突破了|成功了|夺冠了|输了|刷新了|破了|进步了|结束了|毕业了)/u.exec(line)
   if(milestone) return {kind:'经历',subject:milestone[1],body:line}
-  const event=/^(?:今天|昨天|刚才|上次|刚刚)?(?:我(?:和你|跟你|们(?:俩|仨)?)?|咱们(?:俩|仨)?|咱俩|咱仨|你和我|你跟我)(?:上次|之前|今天|昨天|刚刚|刚才|刚|那天|终于|又|已经|这次)?(?:和你|跟你)?(?:一起)?(?:在[\p{Script=Han}a-zA-Z ]{2,10}?)?(?:给你|帮你|陪你|跟你|带你|为你)?(拿|带|送|吃|喝|跑|练|玩|学会|学|做|买|修好|修|画|赢|拿到|完成|通过|看|拍|做完|去|参加|收到|去了|打|找到|做成|破|见到|爬|骑|开|考过|回到|见|分享|讲|遇到|发现|丢|弄坏|摔|输了|输)(.+)$/u.exec(line)
+  // Only normalize a declared first-person outing. Keep the source wording
+  // on the attributed note, never create another person's private history.
+  const outing=line.replace(/^(?:那天|那次|上周|上个月|去年|前天|前几天|上个周末)/,'')
+    .replace(/^我(今天|昨天|刚才|上次|刚刚)(?=和|跟|与)/,'$1我')
+    .replace(/^((?:今天|昨天|刚才|上次|刚刚)?我)(?:和|跟|与)(?:师傅猫|蛤蟆子|鸭仔)(?:(?:还有|和|跟|与)(?:师傅猫|蛤蟆子|鸭仔))?/,'$1们')
+    .replace(/^(我们|咱们)(?:三个|三个人|两个人|两个|三人|两人)(?=一起|去|在|吃|喝|玩|看|拍)/,'$1')
+    .replace(/^(我们|咱们|我和你|我跟你|咱俩|咱仨)(?:仨|俩)?(?:第一次|那次|那年)/,'$1')
+    .replace(/(在[\p{Script=Han}a-zA-Z ]{2,12}?)一起(?=吃|玩|买|看|拍|做|喝|跑|练|学|修|赢|拿)/u,'一起$1')
+  const event=/^(?:今天|昨天|刚才|上次|刚刚)?(?:我(?:和你|跟你|们(?:俩|仨)?)?|咱们(?:俩|仨)?|咱俩|咱仨|你和我|你跟我)(?:上次|之前|今天|昨天|刚刚|刚才|刚|那天|终于|又|已经|这次)?(?:和你|跟你)?(?:一起)?(?:在[\p{Script=Han}a-zA-Z ]{2,12}?)?(?:给你|帮你|陪你|跟你|带你|为你)?(拿|带|送|吃|喝|跑|练|玩|学会|学|做|买|修好|修|画|赢|拿到|完成|通过|看|拍|做完|去|参加|收到|去了|打|找到|做成|破|见到|爬|骑|开|考过|回到|见|分享|讲|遇到|发现|丢|弄坏|摔|输了|输)(.+)$/u.exec(outing)
   if(!event||!/(?:了|过|来啦|成功|完成|刚刚|昨天|上次|学会|修好|拿到|收到|找到|赢得|见到)/.test(line)) return
   const subject=event[2].replace(/^[了过]/,'').replace(/(?:来了|来啦|了|回来|啦)$/,'').trim()
   if(!subject||/^(?:这个|那个|东西|它|什么|啥|你|他|她|我|了|到家|到哪)/.test(subject)) return
-  const place=/一起在([\p{Script=Han}a-zA-Z ]{2,10}?)(?:吃|玩|买|看|拍|做|喝|跑|练|学|修|赢|拿)/u.exec(line)?.[1]
+  const place=/在([\p{Script=Han}a-zA-Z ]{2,12}?)(?:吃|玩|买|看|拍|做|喝|跑|练|学|修|赢|拿)/u.exec(outing)?.[1]
   return {kind:'经历',subject:place?place+' '+subject:subject,body:line}
 }
 

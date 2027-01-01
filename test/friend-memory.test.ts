@@ -48,7 +48,7 @@ test('only recognized first-person statements create notes or change names',()=>
   assert.equal(introduction(clean('我不是小林，我是小张'))?.name,'小张')
 })
 
-test('automatic records have a bounded history, are not duplicated, stop on pause and respect concurrent erasure',()=>{
+test('automatic notes keep early history, replace current preferences, stop on pause and respect concurrent erasure',()=>{
   const access=new Directory(':memory:','test')
   try{
     const now=Date.now()
@@ -57,7 +57,9 @@ test('automatic records have a bounded history, are not duplicated, stop on paus
     for(let i=1;i<=122;i++) f.observe('我喜欢物品'+i,String(i),now,0)
     f.observe('我喜欢物品122','again',now,0)
     assert.match(f.plan('我的自动记忆 18','page',now)!.run(),/#3 /)
-    assert.doesNotMatch(f.plan('我的自动记忆 18','page',now)!.run(),/#2 /)
+    assert.match(f.plan('我的自动记忆 18','page',now)!.run(),/#2 .*物品2\n#1 .*物品1$/)
+    assert.equal(access.memoryCount(1),122)
+    assert.equal(f.hints('你看物品122')[0],'对方曾说「我喜欢物品122」')
     assert.equal(f.hints('你看物品122').length,2)
     f.plan('暂停自动记忆','pause',now)!.run()
     assert.deepEqual(f.hints('物品122'),[])

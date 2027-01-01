@@ -318,12 +318,13 @@ async function main(){
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
       if(g.kind==='group') showGroup(access,g.id)
+      console.log('  自动记忆 · 已保存',access.memoryCount(g.id),'条 · 本机长期保存 · 不限条数')
       const last=access.delivery(g.id)
       if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
       const timing=access.timing(g.id)
       if(timing) console.log(timingLine(timing))
     }
-    console.log('自动记忆 · 本机按窗口和发言人保存部分称呼、偏好和经历。发「我的自动记忆」查看个人开关。')
+    console.log('自动记忆按窗口和发言人区分。发「我的自动记忆」翻页，发「查回忆 大阪」搜索。')
     showGPT(access)
     if(first){
       if(!grants.some(g=>g.kind==='dm')) invite(access,'dm')

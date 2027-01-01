@@ -1,0 +1,101 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { Directory } from '../src/qq-access.ts'
+import { extract } from '../src/friend-signals.ts'
+
+test('upgrade from pre-index schema keeps old IDs, timestamps, privacy and ownership; deletion removes postings',t=>{
+  const folder=mkdtempSync(join(tmpdir(),'yazi-archive-'))
+  const file=join(folder,'access.sqlite')
+  const now=Date.now()
+  let d=new Directory(file,'qq')
+  t.after(()=>{d.close();rmSync(folder,{force:true,recursive:true})})
+  d.redeem('dm','a',d.issue('dm',now),now)
+  d.redeem('dm','b',d.issue('dm',now),now)
+  const original=d.friend(1,'a',false)
+  original.observe('我和你一起去了大阪通天阁，吃了炸虾串','a',now-4*365*86400000,0)
+  original.observe('我喜欢草莓，保密','b',now,0)
+  d.friend(2,'b',false).observe('我带了专属饼干','c',now,0)
+  d.close()
+  const audit=new DatabaseSync(file)
+  t.after(()=>audit.close())
+  // Recreate the old on-disk layout without the new search tables and indexes.
+  audit.exec('DROP TABLE recall_terms; DROP INDEX notes_by_room; DROP INDEX notes_by_subject; DROP INDEX notes_by_kind; DROP INDEX notes_by_content')
+  const rows=()=>audit.prepare('SELECT * FROM friend_notes ORDER BY id').all()
+  const before=rows()
+  assert.equal(before.length,3)
+  d=new Directory(file,'qq')
+  assert.deepEqual(rows(),before)
+  assert.equal(d.memoryCount(1),2)
+  assert.equal(audit.prepare('SELECT id FROM note_privacy').get()?.id,2)
+  const howMany=()=>Number(audit.prepare('SELECT count(*) AS n FROM recall_terms').get()?.n)
+  const first=howMany()
+  assert.ok(first>0)
+  d.close()
+  d=new Directory(file,'qq')
+  assert.equal(howMany(),first)
+  const f=d.friend(1,'a',false)
+  const ask=(line:string)=>f.plan(line,line,now)!.run()
+  assert.match(ask('查回忆 大阪'),/#1 .*炸虾串/)
+  assert.match(ask('你还记得我们在大阪吃了什么吗？'),/炸虾串/)
+  assert.doesNotMatch(ask('查回忆 专属饼干'),/专属饼干/)
+  assert.equal(d.friend(2,'b',false).hints('大阪通天阁').length,0)
+  assert.match(ask('忘记自动记忆 #1'),/已忘记/)
+  assert.equal(audit.prepare('SELECT 1 FROM recall_terms WHERE note_id=1').get(),undefined)
+  assert.doesNotMatch(ask('查回忆 大阪'),/炸虾串/)
+  assert.deepEqual(f.hints('大阪通天阁'),[])
+  ask('确认清空自动记忆')
+  assert.equal(d.memoryCount(1),0)
+  assert.equal(audit.prepare('SELECT 1 FROM note_privacy').get(),undefined)
+  assert.equal(d.memoryCount(2),1)
+  d.revoke(2)
+  assert.equal(howMany(),0)
+  assert.deepEqual(audit.prepare('PRAGMA foreign_key_check').all(),[])
+})
+
+test('distant episodes survive newer visits, search, paging, replay and restarting',t=>{
+  const folder=mkdtempSync(join(tmpdir(),'yazi-archive-'))
+  const file=join(folder,'access.sqlite')
+  const now=Date.now()
+  let d=new Directory(file,'qq')
+  t.after(()=>{d.close();rmSync(folder,{force:true,recursive:true})})
+  d.redeem('group','room',d.issue('group',now),now)
+  const f=d.friend(1,'a',true)
+  f.observe('那天我们仨在大阪通天阁一起吃了炸虾串','osaka',now,0)
+  for(let i=0;i<260;i++) f.observe('我带了礼物'+i,'q'+i,now+i+1,0)
+  f.observe('我们一起去了无锡','visit',now+300,0)
+  f.observe('我们一起去了无锡','visit',now+301,0)
+  f.observe('我们一起去了无锡','visit-again',now+302,0)
+  d.friend(1,'b',true).observe('我带了大阪特产','them',now+500,0)
+  d.close()
+  d=new Directory(file,'qq')
+  assert.equal(d.memoryCount(1),264)
+  const again=d.friend(1,'a',true)
+  const ask=(line:string)=>again.plan(line,'read',now+600)!.run()
+  assert.match(ask('我的自动记忆 38'),/#1 .*炸虾串/)
+  assert.match(ask('我的自动记忆 1000'),/还没有这页/)
+  assert.match(ask('我的自动记忆 99999999999999999'),/页码太大/)
+  assert.match(ask('查回忆 礼物 第38页'),/礼物0/)
+  assert.match(ask('查回忆 礼物'),/查回忆 礼物 第2页/)
+  assert.doesNotMatch(ask('查回忆 %'),/礼物/)
+  assert.doesNotMatch(ask('查回忆 大阪'),/大阪特产/)
+  assert.match(ask('我们第一次一起去了哪里？'),/通天阁/)
+  assert.match(ask('我们上次一起做了什么？'),/无锡/)
+  assert.match(ask('你还记得我们在大阪通天阁吃了什么吗？'),/炸虾串/)
+  assert.doesNotMatch(ask('你还记得我们在伦敦吃了什么吗？'),/无锡|通天阁|礼物/)
+  assert.match(again.hints('想起大阪通天阁')[0],/炸虾串/)
+  assert.equal(again.hints('这次的礼物').length,2)
+})
+
+test('joint first-person events are recognized without converting guesses, requests or third-party speech to facts',()=>{
+  for(const s of ['我今天和师傅猫一起去了大阪','那天我们仨在大阪通天阁一起吃了炸虾串','我们第一次一起去了新加坡','去年我们三个一起去了无锡，吃了大闸蟹','我和蛤蟆子还有鸭仔在长沙吃了小龙虾']){
+    assert.equal(extract(s)?.kind,'经历',s)
+    assert.equal(extract(s)?.body,s)
+  }
+  for(const s of ['他和师傅猫去了大阪','她说我们去过大阪','我们仨要去大阪了','如果我们一起去了大阪','你还记得我们一起吃了什么','我跟师傅猫一起去了医院','那天我和师傅猫去了大阪，别记']){
+    assert.equal(extract(s),undefined,s)
+  }
+})

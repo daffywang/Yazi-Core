@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Detail } from './friend-signals.ts'
 
 export function initLinks(db:DatabaseSync){
   db.exec(`
@@ -23,7 +22,7 @@ export function initLinks(db:DatabaseSync){
   `)
 }
 
-type Link={room:number,member:string,role:string,dm:number,sender:string,share:number}
+export type Link={room:number,member:string,role:string,dm:number,sender:string,share:number}
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex')
 const lifetime=10*60_000
 export const linkMessage=/^(?:关联群身份|确认关联|取消关联|查看关联|解除私聊关联|群聊保密|允许分享偏好|这件事保密)/
@@ -83,16 +82,6 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
   return {current,command}
 }
 
-export type SharedNote=Detail&{mine:number,role:string|null,alias:string|null,at:number}
-// No DM -> DM joins. Only group notes, directly attributed to their authors,
-// are visible to a linked DM. A paused member's notes stay out of retrieval.
-export function roomNotes(db:DatabaseSync,link:Link){
-  return db.prepare(`SELECT n.kind,n.subject,n.body,n.at,n.member=? AS mine,c.role,c.alias
-    FROM friend_notes n JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member
-    LEFT JOIN group_cast c ON c.grant_id=n.grant_id AND c.member=n.member
-    WHERE n.grant_id=? AND f.paused=0 ORDER BY n.at DESC,n.id DESC`).all(link.member,link.room) as SharedNote[]
-}
-
 // Narrow local projection: exact allowlisted subjects only, never the original
 // DM, event text, private records, identity codes, health or account details.
 const tastes=['火锅','香菜','芝士蛋糕','起司蛋糕','cheesecake','炸虾串','寿司','咖啡','奶茶','抹茶','巧克力','芒果','草莓','蓝莓','冰淇淋','蛋糕','拉面','披萨','三文鱼']
@@ -109,7 +98,8 @@ export function suitablePreference(db:DatabaseSync,link:Link,line:string){
   const rows=db.prepare(`SELECT n.kind,n.subject FROM friend_notes n
     JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member AND f.paused=0
     LEFT JOIN note_privacy p ON p.id=n.id WHERE n.grant_id=? AND n.member=?
-    AND p.id IS NULL AND n.kind IN ('喜欢','不喜欢') ORDER BY n.id DESC`).all(link.dm,link.sender)
+    AND p.id IS NULL AND n.kind='喜欢' AND n.subject IN (SELECT value FROM json_each(?))
+    ORDER BY n.id DESC`).iterate(link.dm,link.sender,JSON.stringify(pick))
   for(const row of rows){
     const item=pick.find(s=>s===String(row.subject).toLowerCase())
     if(!item||row.kind!=='喜欢') continue
