@@ -1,3 +1,4 @@
+import type { Timing } from './reply-timing.ts'
 import type { Role } from './friend-signals.ts'
 import { Friend, initFriends, roster } from './friend-memory.ts'
 import { Personal } from './personal.ts'
@@ -47,6 +48,10 @@ export class Directory {
         grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
         seq INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS last_timing (
+        grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL, total INTEGER NOT NULL, queue INTEGER NOT NULL, local INTEGER NOT NULL, gpt INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS gpt_policy (
         version INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT NOT NULL UNIQUE,
         grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
@@ -95,9 +100,18 @@ export class Directory {
       RETURNING seq`).get(at,this.app,id)
     return Number(row?.seq)
   }
-  delivered(id:number,seq:number,state:Delivery){
+  delivered(id:number,seq:number,state:Delivery,timing?:Timing){
     this.db.prepare(`UPDATE delivery SET state=? WHERE grant_id=? AND seq=?
       AND EXISTS (SELECT 1 FROM grants WHERE id=? AND app=?)`).run(state,id,seq,id,this.app)
+    if(timing) this.db.prepare(`INSERT OR REPLACE INTO last_timing
+      SELECT d.grant_id,d.seq,?,?,?,? FROM delivery d JOIN grants g ON d.grant_id=g.id
+      WHERE g.app=? AND d.grant_id=? AND d.seq=?`)
+      .run(timing.total,timing.queue,timing.local,timing.gpt,this.app,id,seq)
+  }
+  timing(id:number){
+    return this.db.prepare(`SELECT t.total,t.queue,t.local,t.gpt FROM last_timing t
+      JOIN delivery d ON d.grant_id=t.grant_id AND d.seq=t.seq JOIN grants g ON g.id=t.grant_id
+      WHERE g.app=? AND t.grant_id=?`).get(this.app,id) as Timing|undefined
   }
   delivery(id:number){
     return this.db.prepare(`SELECT d.at,d.state FROM delivery d JOIN grants g ON d.grant_id=g.id

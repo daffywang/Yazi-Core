@@ -22,6 +22,10 @@ export function canDraw(policy:Job['policy'],group:boolean,id:number){
 }
 
 type Recent={version:number,revision?:number,brief:string,at:number}
+// Keep image work inside a bounded passive-reply window. Text routing and
+// the 2-minute repeat window are independent of this deadline.
+const replyWindow=255000
+const uploadBudget=25000
 const key=(grant:number,sender:string)=>JSON.stringify([grant,sender])
 
 // Dispatch independently of the text queue. No unsolicited delivery, network
@@ -56,7 +60,7 @@ export class DrawReplies{
     const group=target.scope==='group'
     const who=key(grant,event.sender)
     const controller=new AbortController()
-    const valid=()=>!this.closed&&!controller.signal.aborted&&clock()-stamp<150000&&allowed()&&
+    const valid=()=>!this.closed&&!controller.signal.aborted&&clock()-stamp<replyWindow&&allowed()&&
       access.policy(clock())?.version===policy?.version
     const notice=async(line:string)=>{
       if(!valid()) return 'ignored' as const
@@ -70,9 +74,9 @@ export class DrawReplies{
     if(event.photo&&'error' in event.photo) return notice(event.photo.error)
     if(event.photo&&!policy.vision) return notice('这个窗口未开启图片识别，没有读取原图。可以只发文字描述来画。')
     let brief=request.brief
-    if(group&&this.deps.sheets){
-      const self=access.friend(grant,event.sender,true).name()
-      brief=namedScene(brief,access.roster().list(),self)
+    if(this.deps.sheets){
+      const friend=access.friend(grant,event.sender,group)
+      if(group||friend.verifiedRole()) brief=namedScene(brief,access.roster().list(),friend.name())
     }
     if(request.repeat){
       const last=this.previous(grant,event.sender,policy.version,revision)
@@ -83,7 +87,7 @@ export class DrawReplies{
     }
     if(this.active.has(who)||this.active.size>=3) return notice('正在画图，等这张完成后再试吧。')
     // Leave time to upload before the normal reply deadline. Never switch to a push.
-    const remaining=135000-(clock()-stamp)
+    const remaining=replyWindow-uploadBudget-(clock()-stamp)
     if(remaining<45000) return notice('消息已过期，请重新发送画图要求。')
     const message='draw:'+grant+':'+event.id
     if(access.alreadyDrawn(message)) return 'duplicate'
@@ -108,7 +112,7 @@ export class DrawReplies{
       try{
         picture=await generate(artPrompt(brief,!!image,sheets.length?roles:[]),image,controller.signal,sheets)
       }catch(err){
-        if(expired&&!this.closed&&allowed()&&clock()-stamp<150000&&access.policy(clock())?.version===policy.version){
+        if(expired&&!this.closed&&allowed()&&clock()-stamp<replyWindow&&access.policy(clock())?.version===policy.version){
           try{await send(target,'画图超时了，请稍后再试。');return 'sent'}catch{return 'unknown'}
         }
         return notice(err instanceof ArtFailure?err.message:'画图暂时不可用，请稍后再试。')

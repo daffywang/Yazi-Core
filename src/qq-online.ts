@@ -1,3 +1,4 @@
+import { timingLine } from './reply-timing.ts'
 import { execFileSync, spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { accessSync,constants,realpathSync } from 'node:fs'
@@ -116,8 +117,12 @@ function invite(access:Directory,kind:Kind){
 }
 
 function showGroup(access:Directory,id:number){
-  for(const c of access.roster().list())
-    console.log('  '+c.alias+' · '+c.role+' · '+(c.member?'发言账号已确认':'发言账号待核对'))
+  const roster=access.roster()
+  for(const c of roster.list()){
+    const dm=roster.linked(c.role)
+    console.log('  '+c.alias+' · '+c.role+' · '+(c.member?'发言账号已确认':'发言账号待核对')+
+      (dm?' · 已关联私聊 #'+dm:c.member?' · 私聊未关联':''))
+  }
   const rule=access.groupRule(id)
   if(!rule?.enabled) return console.log('  仅响应群内 @鸭仔。')
   console.log(rule.enabled===2?'  群成员模式已开启 · 本机 Qwen 判断接话 · 称呼和互动记忆按本群账号保留':
@@ -255,10 +260,10 @@ async function main(){
       if(command==='--draw-test'){
         if(!policy.drawing) throw Error('draw disabled')
         const refs=sheets.load(cast)
-        const scene=refs.length?'画一张鸭仔、师傅猫和蛤蟆子并肩站在一起的全身照。':'一只原创黑色绒毛鸭仔，手捧小花，浅蓝背景。'
-        console.log('生图自测 · 附带三视图 '+refs.length+' 张。会占用一次生图用量，不会发到 QQ。')
+        const scene=refs.length?'画一张鸭仔和蛤蟆子偷偷吃火锅，被师傅猫发现的四格漫画。':'一只原创黑色绒毛鸭仔，手捧小花，浅蓝背景。'
+        console.log('生图自测 · '+(refs.length?'三位角色合成一张参考图 · 火锅四格漫画':'无角色包 · 单只小黑鸭')+'。会占用一次生图用量，不会发到 QQ。')
         try{
-          const picture=await openClawArt()(artPrompt(scene,false,refs.length?cast:[]),undefined,AbortSignal.timeout(125000),refs)
+          const picture=await openClawArt()(artPrompt(scene,false,refs.length?cast:[]),undefined,AbortSignal.timeout(220000),refs)
           console.log('生图自测通过 · '+picture.ext+' · '+picture.bytes.length+' 字节 · 临时图片已清理。')
         }catch(error){
           if(error instanceof ArtFailure) console.error(error.message)
@@ -315,6 +320,8 @@ async function main(){
       if(g.kind==='group') showGroup(access,g.id)
       const last=access.delivery(g.id)
       if(last) console.log('  最近收到',new Date(last.at).toLocaleString(),deliveryLabels[last.state])
+      const timing=access.timing(g.id)
+      if(timing) console.log(timingLine(timing))
     }
     console.log('自动记忆 · 本机按窗口和发言人保存部分称呼、偏好和经历。发「我的自动记忆」查看个人开关。')
     showGPT(access)
@@ -338,7 +345,7 @@ const errors:Record<string,string>={
   'draw login':'生图登录或账户选择未成功。请核对 OpenClaw 的 OpenAI Codex OAuth 支持，原有文字聊天设置未更改。',
   'draw changed':'登录期间授权已变更，请核对 --status 后重试。',
   'draw disabled':'请先用 --draw-on 开启图片生成。',
-  'draw test':'生图自测没有通过。请核对账户权限、网络、OpenClaw 版本与额度。',
+  'draw test':'生图自测没有通过，未自动重试。',
   aliases:'请按师傅猫、蛤蟆子的顺序填写两个不同的简短昵称，不能输入 QQ 号。',
   'aliases exist':'群友档案已经存在。请先核对 --status。确需重新配对可用 --group-friends-clear 移除两位的关联。',
   ticket:'未确认。请核对两条消息的发言人、核对号和顺序，过期后重新自我介绍。已经确认的一位用 - 占位。',

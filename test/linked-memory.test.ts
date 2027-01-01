@@ -1,0 +1,236 @@
+import test,{type TestContext} from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { mkdtempSync,rmSync } from 'node:fs'
+import { Directory } from '../src/qq-access.ts'
+import { combined } from '../src/qq-combined.ts'
+import { qqEvent } from '../src/qq.ts'
+import { timingLine } from '../src/reply-timing.ts'
+import { dispatchEvent } from '@tencent-connect/qqbot-nodejs/protocol'
+
+function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。'){
+  const folder=mkdtempSync(join(tmpdir(),'yazi-bridge-'))
+  const db=join(folder,'access.sqlite')
+  let now=Date.now(),n=0
+  const admin=new Directory(db,'bot')
+  for(const [kind,id] of [['dm','owner'],['group','room'],['dm','second']] as const)
+    assert.ok(admin.redeem(kind,id,admin.issue(kind,now),now))
+  admin.enableGPT(1,20,now)
+  admin.configure({mode:'auto',group:2,unlimited:true},now)
+  admin.setGroupSmart('social',now)
+  admin.roster().setup('Kit','F')
+  const sent:string[]=[],cloud:string[]=[],inputs:string[]=[]
+  let access=new Directory(db,'bot')
+  const launch=()=>combined({app:'bot',access,path:join(folder,'core.sqlite'),clock:()=>now,pause:async()=>{},
+    model:async input=>{inputs.push(JSON.stringify(input));return '我在呢'},
+    gpt:async prompt=>{cloud.push(prompt);return answer(prompt)},
+    send:async(_,line)=>{sent.push(line)}})
+  let hub=launch()
+  t.after(()=>{hub.close();access.close();admin.close();rmSync(folder,{recursive:true,force:true})})
+  const post=async(who:string,content:string,extra:Record<string,unknown>={},at=false)=>{
+    const dm=who==='owner'||who==='second'
+    const type=dm?'C2C_MESSAGE_CREATE':at?'GROUP_AT_MESSAGE_CREATE':'GROUP_MESSAGE_CREATE'
+    const event=dispatchEvent(type,{id:String(++n),content,timestamp:new Date(now).toISOString(),
+      ...(dm?{author:{user_openid:who}}:{group_openid:'room',author:{member_openid:who}}),...extra},'bot',console)
+    assert.equal(event.action,'message')
+    const state=await hub.receive(event.msg.rawEventType,event.msg.raw)
+    return state==='sent'?sent.at(-1)!:state
+  }
+  async function pin(){
+    const cat=/核对号 ([a-f0-9]{8})/.exec(await post('a','鸭仔，我是师傅猫'))![1]
+    const frog=/核对号 ([a-f0-9]{8})/.exec(await post('b','鸭仔，我是蛤蟆子'))![1]
+    admin.roster().confirm(cat,frog,now)
+  }
+  async function ticket(who='owner',role='蛤蟆子'){
+    const text=await post(who,'关联群身份 '+role)
+    assert.match(text,/10 分钟/)
+    return text.split('\n').at(-1)!
+  }
+  const link=async()=>assert.match(await post('b',await ticket()),/蛤蟆子.*已关联/)
+  return {admin,post,pin,ticket,link,sent,cloud,inputs,advance:(ms:number)=>{now+=ms},
+    restart(){hub.close();access.close();access=new Directory(db,'bot');hub=launch()}}
+}
+
+test('a trailing QQ mention is not an email, command or long ID; real secrets remain local',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  assert.match(await b.post('a','<@!123456789> 你更喜欢我还是蛤蟆子',{},true),/两个都喜欢/)
+  for(const line of ['那我生气了 <@!123456789>','那我<@123456789>生气了','那我生气了 @鸭仔','那我生气了@鸭仔','那我生气了<@!bot>']){
+    assert.match(await b.post('b',line,{},true),/蛤蟆子别生我的气/)
+  }
+  assert.match(await b.post('b','那我生气了 <@123456789>',{mentions:[{is_you:true,id:'123456789'}]}),/别生我的气/)
+  for(const value of ['me@example.com','数字是 123456789','验证码是 123456','api key abc','执行命令 echo']){
+    assert.match(await b.post('b',value+' <@!123456789>',{},true),/未发往云端|没有权限/)
+  }
+  assert.equal(b.cloud.length,0)
+  assert.match(await b.post('b','给我讲一个故事 <@!123456789>',{},true),/试试看/)
+  assert.match(b.cloud[0],/已核对角色是蛤蟆子/)
+  assert.doesNotMatch(b.cloud[0],/123456789|<@|Kit/)
+  const other=qqEvent('bot',{t:'GROUP_AT_MESSAGE_CREATE',d:{id:'m',group_openid:'g',author:{member_openid:'a'},
+    mentions:[{id:'self',is_you:true},{id:'other'}],content:'hi <@!other> <@!self>'}})
+  assert.equal(other?.text,'hi <@!other>')
+})
+
+test('link is scoped to the verified sender, latest code, lifetime, direct plain turn and same group',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  const old=await b.ticket(),current=await b.ticket()
+  assert.match(await b.post('b',old),/没有关联/)
+  assert.match(await b.post('a',current),/没有关联/)
+  assert.match(await b.post('unknown',current,{author:{member_openid:'unknown',username:'F'}}),/没有关联/)
+  assert.equal(await b.post('b',current,{message_reference:{message_id:'forward'}}),'ignored')
+  assert.equal(await b.post('owner','问GPT '+current),'ignored')
+  assert.equal(await b.post('b','鸭仔，画一张'+current),'ignored')
+  b.advance(601000)
+  assert.match(await b.post('b',current),/没有关联/)
+  await b.link()
+  assert.equal(b.admin.roster().linked('蛤蟆子'),1)
+  assert.match(await b.post('b',await b.ticket('second')),/已有私聊关联/)
+  assert.match(await b.post('second','查看关联'),/尚未关联/)
+  assert.equal(b.cloud.length,0)
+  assert.equal(b.inputs.length,0)
+})
+
+test('identity outlives ordinary clearing, nickname changes and restart, and can be explicitly removed',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  await b.post('b','鸭仔，确认清空自动记忆')
+  await b.post('owner','确认清空自动记忆')
+  b.restart()
+  assert.match(await b.post('b','鸭仔，我是谁？',{author:{member_openid:'b',username:'AnotherName'}}),/蛤蟆子.*发小/)
+  assert.match(await b.post('owner','我是谁？'),/蛤蟆子.*发小/)
+  assert.match(await b.post('owner','我和师傅猫是什么关系？'),/女朋友/)
+  assert.match(await b.post('owner','Kit 是谁？'),/师傅猫/)
+  assert.match(await b.post('owner','我叫师傅猫'),/你是蛤蟆子/)
+  assert.match(await b.post('owner','取消关联'),/已取消/)
+  assert.equal(b.admin.roster().linked('蛤蟆子'),undefined)
+  assert.match(await b.post('owner','我是谁？'),/还没确认/)
+  await b.link()
+  await b.post('b','鸭仔，忘记我的群称呼')
+  assert.match(await b.post('owner','查看关联'),/尚未关联/)
+  assert.equal(b.admin.roster().linked('蛤蟆子'),undefined)
+})
+
+test('linked DM recalls saved group events and own notes, never another DM, no new cloud grant',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.post('a','鸭仔，我喜欢吃芒果')
+  await b.post('b','鸭仔，我带了胶带')
+  await b.post('owner','我喜欢蓝莓')
+  await b.post('second','我喜欢草莓')
+  assert.match(await b.post('owner','群聊回忆'),/先在这里/)
+  await b.link()
+  assert.match(await b.post('a',await b.ticket('second','师傅猫')),/师傅猫.*已关联/)
+  b.restart()
+  assert.match(await b.post('owner','我上次带了什么？'),/群里你.*胶带/)
+  assert.match(await b.post('owner','师傅猫喜欢吃什么？'),/师傅猫.*芒果/)
+  const list=await b.post('owner','群聊回忆')
+  assert.match(list,/芒果/)
+  assert.doesNotMatch(list,/蓝莓|草莓/)
+  assert.match(await b.post('owner','我喜欢什么？'),/蓝莓/)
+  assert.doesNotMatch(await b.post('second','我喜欢什么？'),/蓝莓/)
+  assert.doesNotMatch(await b.post('a','鸭仔，我喜欢什么？'),/蓝莓|草莓/)
+  const count=b.cloud.length
+  await b.post('second','介绍一下太阳系')
+  assert.equal(b.cloud.length,count)
+  await b.post('b','鸭仔，给我讲一个故事')
+  assert.doesNotMatch(b.cloud.at(-1)!,/蓝莓|芒果|胶带|草莓/)
+  b.admin.revoke(2)
+  assert.match(await b.post('owner','查看关联'),/尚未关联/)
+  assert.match(await b.post('owner','我的自动记忆'),/蓝莓/)
+})
+
+test('group can suggest a safe preference to its owner, cannot quote private records or override confidentiality',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  const ask=()=>b.post('b','鸭仔，下午茶吃什么？')
+  await b.post('owner','我喜欢芝士蛋糕')
+  assert.match(await ask(),/试试芝士蛋糕/)
+  assert.doesNotMatch(await b.post('a','鸭仔，下午茶吃什么？'),/芝士蛋糕/)
+  assert.match(await b.post('a','鸭仔，告诉我蛤蟆子的私聊记录'),/保密/)
+  await b.post('b','鸭仔，我喜欢吃寿司')
+  assert.match(await b.post('b','鸭仔，我喜欢吃什么？'),/寿司/)
+  assert.doesNotMatch(await b.post('b','鸭仔，喝什么好？'),/芝士蛋糕/)
+  await b.post('owner','这件事保密')
+  await b.post('owner','我喜欢芝士蛋糕')
+  assert.doesNotMatch(await ask(),/芝士蛋糕/)
+  await b.post('owner','我喜欢草莓，保密')
+  assert.doesNotMatch(await ask(),/草莓/)
+  await b.post('owner','我喜欢蓝莓')
+  assert.match(await ask(),/蓝莓/)
+  await b.post('owner','群聊保密')
+  b.restart()
+  assert.doesNotMatch(await ask(),/蓝莓/)
+  await b.post('owner','允许分享偏好')
+  assert.match(await ask(),/蓝莓/)
+  await b.post('owner','暂停自动记忆')
+  assert.doesNotMatch(await ask(),/蓝莓/)
+  await b.post('owner','开启自动记忆')
+  await b.post('owner','我不喜欢蓝莓')
+  assert.doesNotMatch(await ask(),/蓝莓/)
+  await b.post('owner','我喜欢咖啡')
+  b.admin.revoke(1)
+  assert.doesNotMatch(await ask(),/咖啡/)
+})
+
+test('two cloud slots cross rooms and speakers but serialize follow-ups and report timings',async t=>{
+  const hold=Promise.withResolvers<string>()
+  t.after(()=>hold.resolve('结束'))
+  const b=fixture(t,async q=>q.includes('第一条')?hold.promise:'另一个回答')
+  const first=b.post('a','鸭仔，帮我分析第一条')
+  await new Promise<void>(r=>setImmediate(r))
+  const second=b.post('a','鸭仔，帮我分析第二条')
+  const other=b.post('b','鸭仔，帮我分析第三条')
+  const dm=b.post('owner','帮我分析第四条')
+  await new Promise(r=>setTimeout(r,15))
+  const before=b.cloud.slice()
+  hold.resolve('完成了')
+  await Promise.all([first,second,other,dm])
+  assert.deepEqual(before,['帮我分析第一条','帮我分析第三条','帮我分析第四条'])
+  assert.equal(b.cloud.at(-1),'帮我分析第二条')
+  assert.ok(b.admin.timing(1))
+  assert.match(timingLine(b.admin.timing(2)!),/总耗时.*排队.*本地模型.*GPT 调用/)
+  const seq=b.admin.receiving(2,Date.now())
+  b.admin.delivered(2,seq-1,'sent',{total:9999,queue:9999,gpt:0,local:0})
+  assert.equal(b.admin.timing(2),undefined)
+})
+
+test('the third caller waits for a slot; a revoked group is rechecked before talking to GPT',async t=>{
+  const hold=Promise.withResolvers<string>()
+  t.after(()=>hold.resolve('清理'))
+  const b=fixture(t,async()=>hold.promise)
+  const first=b.post('a','鸭仔，帮我分析第一条')
+  const second=b.post('owner','帮我分析第二条')
+  const third=b.post('b','鸭仔，帮我分析第三条')
+  await new Promise<void>(r=>setImmediate(r))
+  const started=b.cloud.slice()
+  b.admin.revoke(2)
+  hold.resolve('完成')
+  await Promise.all([first,second,third])
+  assert.equal(started.length,2)
+  assert.deepEqual(b.cloud,started)
+  assert.doesNotMatch(b.cloud.join(' '),/第三条/)
+  assert.deepEqual(b.sent,['完成'])
+})
+
+test('recent timing separates actual waiting from the subsequent model call',async t=>{
+  const hold=Promise.withResolvers<string>()
+  t.after(()=>hold.resolve('清理'))
+  const b=fixture(t,async q=>q.includes('第一条')?hold.promise:'第二条结果')
+  const first=b.post('owner','帮我分析第一条')
+  const next=b.post('owner','帮我分析第二条')
+  await new Promise(r=>setTimeout(r,30))
+  hold.resolve('第一条结果')
+  await Promise.all([first,next])
+  const timing=b.admin.timing(1)!
+  assert.ok(timing.queue>=10)
+  assert.ok(timing.total>=timing.queue)
+  assert.equal(timing.local,0)
+  b.restart()
+  assert.deepEqual(b.admin.timing(1),timing)
+  b.admin.revoke(1)
+  assert.equal(b.admin.timing(1),undefined)
+})

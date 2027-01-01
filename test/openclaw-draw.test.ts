@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync,symlinkSync,linkSync } from 'node:fs'
 import { resolve,join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { connectArt, openClawArt,readArtwork } from '../src/openclaw-draw.ts'
+import { createRequire } from 'node:module'
+import jpeg from 'jpeg-js'
+import { artError, connectArt, openClawArt,readArtwork } from '../src/openclaw-draw.ts'
 
 const data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
 const png={ext:'png' as const,bytes:Buffer.from(data,'base64')}
@@ -84,7 +86,7 @@ test('failed and cancelled jobs do not leak CLI errors, leave files or retry',as
     assert.doesNotMatch(String(error),/private text/)
     return true
   })
-  await assert.rejects(openClawArt(b.executable,800)('delay',png,signal),/太久/)
+  await assert.rejects(openClawArt(b.executable,800)('delay',png,signal),/超时/)
   await assert.rejects(openClawArt(b.executable)('never',png,AbortSignal.abort()))
   const calls=b.read()
   assert.equal(calls.length,2)
@@ -111,20 +113,50 @@ test('refuse symlinks, hard links, external paths, malformed files and extra ima
     await assert.rejects(readArtwork(dir,invalid,false))
 })
 
-test('image edit passes each sheet as an ordered --file and cleans up even when the model echoes a sheet',async t=>{
+test('one ordered cast reference includes every character, preserves the edit photo and blocks echoes',async t=>{
   const b=setup(t)
   const invoke=openClawArt(b.executable)
-  const refs=['one','two','three'].map(s=>({ext:'png' as const,bytes:Buffer.from(s)}))
+  const {PNG}=createRequire(import.meta.url)('pngjs')
+  const refs=[0,1,2].map(channel=>{
+    const img=new PNG({width:64,height:32})
+    img.data.fill(0)
+    for(let i=0;i<img.data.length;i+=4){img.data[i+channel]=255;img.data[i+3]=255}
+    return {ext:'png' as const,bytes:PNG.sync.write(img)}
+  })
   await invoke('comic',undefined,signal,refs)
   await invoke('edit photo',png,signal,refs)
   await assert.rejects(invoke('echo',undefined,signal,[png]),/没有拿到/)
+  await assert.rejects(invoke('broken',undefined,signal,[png,png]),/三视图/)
   const calls=b.read()
   assert.equal(calls.length,3)
-  const files=refs.map(i=>i.bytes.toString('base64'))
-  assert.deepEqual(calls[0].files,files)
-  assert.deepEqual(calls[1].files,[data,...files])
+  assert.equal(calls[0].files.length,1)
+  assert.deepEqual(calls[1].files,[data,...calls[0].files])
+  const image=jpeg.decode(Buffer.from(calls[0].files[0],'base64'))
+  assert.equal(image.width,32)
+  assert.equal(image.height,80)
+  for(const channel of [0,1,2]){
+    const center=4*((8+channel*32)*image.width+16)
+    assert.ok(image.data[center+channel]>235)
+    assert.ok(image.data[center+(channel+1)%3]<20)
+  }
   for(const {args,cwd} of calls){
     assert.equal(args[4],'edit')
     assert.equal(existsSync(cwd),false)
   }
+})
+
+test('a normal provider login diagnostic cannot turn a different failure into an authentication error',()=>{
+  const line='image auth selected: provider=openai mode=oauth transport=codex-responses timeoutMs=205000\n'
+  for(const [message,pattern] of [
+    ['request timed out',/超时/],['image input exceeded size limit',/大小/],
+    ['too many input images',/数量/],['OAuth missing',/登录/],['401 Unauthorized',/登录/],
+    ['HTTP 403',/拒绝/],['429 rate limit',/额度/],['model not supported',/模型/],
+    ['fetch failed',/网络/],['HTTP 502',/服务暂时/],['other error containing token and access',/没能生成/],
+    ['content_policy_violation',/内容检查/]
+  ] as const){
+    const answer=artError(new Error('failure'),line+message+' /private/abc')
+    assert.match(answer,pattern,message)
+    assert.doesNotMatch(answer,/private|oauth|token/i)
+  }
+  assert.match(artError(Object.assign(new Error(),{killed:true}),line),/超时/)
 })

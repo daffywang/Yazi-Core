@@ -1,3 +1,6 @@
+import { timings, measure, elapsed } from './reply-timing.ts'
+import { linkToken, linkMessage } from './linked-memory.ts'
+import { clean } from './friend-signals.ts'
 import type { Sheets } from './character-sheets.ts'
 import { drawingRequest, type DrawImage } from './draw.ts'
 import { DrawReplies, canDraw, type SendPicture } from './qq-draw.ts'
@@ -23,11 +26,12 @@ function sharedModel(model:Model,clock:()=>number):Model{
   return async input=>{
     if(input.social&&pending) throw Error('skip optional turn')
     if(pending>=10) throw Error('model busy')
-    const queued=clock()
+    const queued=clock(),start=performance.now()
     pending++
     const job=tail.then(()=>{
+      elapsed('queue',start)
       if(clock()-queued>25000) throw Error('queue timeout')
-      return model(input)
+      return measure('local',()=>model(input))
     })
     tail=job.then(()=>{},()=>{})
     try{return await job}finally{pending--}
@@ -43,8 +47,22 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
   let closed=false
   // Directory permits one paired room. A new grant always gets a new revision.
   let social:GroupSocial|undefined
-  // OpenClaw model run --local needs exclusive use of the shared profile.
-  let gptTail=Promise.resolve()
+  // Two independent, stateless cloud calls may overlap. Hand a released
+  // slot directly to its next waiter. Local Ollama remains single-file.
+  const waiters:Array<()=>void>=[]
+  let slots=2
+  async function withGPT<T>(run:()=>Promise<T>){
+    const start=performance.now()
+    if(slots) slots--
+    else await new Promise<void>(resolve=>waiters.push(resolve))
+    elapsed('queue',start)
+    try{return await run()}
+    finally{
+      const next=waiters.shift()
+      if(next) next()
+      else slots++
+    }
+  }
 
   // Background checks have no reply target. Results are only read on request.
   let checking=false
@@ -142,7 +160,11 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const friend=access?.friend(grant.id,event.sender,!!group)
       const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
         (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
+      // Link codes and commands never enter a model, search, image or social prompt.
+      if(linkToken.test(text)&&!(plain&&group&&direct&&/^确认关联\s+L-[a-f0-9]{16}$/i.test(clean(event.text)))) return 'ignored'
+      if(linkMessage.test(clean(event.text))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return 'ignored'
       let revision=friend?.revision()
+      let verified=friend?.verifiedRole()
       let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
       const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,now,stamp,
         !!direct,reason==='followup',friend?.name(),plan):
@@ -166,12 +188,12 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           target:Object.freeze({scope:dm?'c2c':'group',targetId:id,msgId:event.id}),
           quoted:!!(data.message_reference||data.msg_elements?.length||data.mentions?.length&&
             (!Array.isArray(data.mentions)||data.mentions.some((m:any)=>m?.is_you!==true))),
-          allowed:()=>!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id&&
+          allowed:()=>!closed&&selected()&&verified===friend?.verifiedRole()&&directory.lookup(kind,id)?.id===grant.id&&
             (!group||directory.groupRule(grant.id)?.id===rule?.id)})
       }:undefined
       let forwarded=false
       const reserve=(service:'gpt'|'search',step?:'summary')=>{
-        if(!policy||closed||!selected()||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
+        if(!policy||closed||!selected()||verified!==friend?.verifiedRole()||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
           return '消息已过期或授权已变更，未调用 GPT。'
         const message=step?'summary:'+grant.id+':'+event.id:dm?event.id:'group:'+grant.id+':'+event.id
         if(!directory.reserveGPT(grant.id,policy.version,message,clock(),service))
@@ -196,13 +218,12 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
                 return {notice:error instanceof PhotoError?error.message:'QQ 图片下载失败，请重新发送图片。'}
               }
             }
-            const job=gptTail.then(async()=>{
+            return withGPT(async()=>{
               const notice=reserve('gpt',step)
               if(notice) return {notice}
-              return {answer:await gpt(question,image)}
+              const prompt=verified?'当前发言者的已核对角色是'+verified+'。不要虚构以前的对话或引语。\n'+question:question
+              return {answer:await measure('gpt',()=>gpt(prompt,image))}
             })
-            gptTail=job.then(()=>{},()=>{})
-            return job
           }
         }:undefined
       let ack:number|undefined
@@ -211,6 +232,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         // Read after any earlier DM interaction queued on this peer.
         if(plain){
           revision=friend!.revision()
+          verified=friend!.verifiedRole()
           plan=friend!.plan(line,event.id,now)
         }
         if(plan&&plan.kind!=='unresolved'){
@@ -225,7 +247,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const reply=async (answer:string)=>{
         if(closed||!selected()||clock()-stamp>150000||directory.lookup(kind,id)?.id!==grant.id)
           throw Error('expired reply')
-        if(forwarded&&directory.policy(clock())?.version!==policy?.version)
+        if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole()))
           throw Error('GPT permission changed')
         if(localTurn) seq=access?.receiving(grant.id,clock())??0
         if(localTurn?.control&&plan&&(plan.kind==='manage'||plan.kind==='intro')) peer!.core.clearContext(event.sender,id)
@@ -250,14 +272,17 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       let seq=0
       if(!localTurn) try{seq=access?.receiving(grant.id,now)??0}catch{}
       let state:Delivery='failed'
+      const started=performance.now()
+      const timing={total:0,queue:0,local:0,gpt:0}
       peer.active++
       try{
-        const result=dm?await peer.core.direct(dm,reply,cloud,command,media):
-          await peer.core.handle(group!,reply,cloud,reason||localTurn||artFollow?selected:undefined,localTurn,media)
+        const result=await timings.run(timing,async()=>dm?peer!.core.direct(dm,reply,cloud,command,media):
+          peer!.core.handle(group!,reply,cloud,reason||localTurn||artFollow?selected:undefined,localTurn,media))
         if(Object.hasOwn(deliveryLabels,result)) state=result as Delivery
         return result
       }finally{
-        if(seq&&!closed) try{access?.delivered(grant.id,seq,state)}catch{}
+        timing.total=Math.round(performance.now()-started)
+        if(seq&&!closed) try{access?.delivered(grant.id,seq,state,timing)}catch{}
         peer.active--
         if(peer.removed&&!peer.active) peer.core.close()
       }

@@ -1,3 +1,4 @@
+import { elapsed } from './reply-timing.ts'
 import { labelRequest } from './friend-signals.ts'
 import type { LocalTurn, SocialCue } from './group-social.ts'
 import { agreementReply, agreementTopic } from './group-agreements.ts'
@@ -25,7 +26,7 @@ export class Core {
   private db:DatabaseSync
   private routers=new Map<string,GPTRouter>()
   private cfg:Options
-  private tail=Promise.resolve()
+  private tails=new Map<string,Promise<void>>()
   private pending=0
   private limits=new Map<string,number>()
   private minute=-1
@@ -122,19 +123,26 @@ export class Core {
       this.pending++
       // Reply on queue expiry even while an earlier inference is still running.
       // The expired turn must never reach a model or mutate chat memory later.
+      const queued=performance.now()
       const waiting=Promise.withResolvers<string>()
       let expired=false
       const timer=setTimeout(()=>{
+        elapsed('queue',queued)
         expired=true
         waiting.resolve('前一条还在处理，这条排队超时了，请稍后重发。')
       },25000)
-      const job=this.tail.then(()=>{
+      // Preserve follow-up order without putting unrelated GPT users in one queue.
+      const lane=cloud?user:'local'
+      const job=(this.tails.get(lane)??Promise.resolve()).then(()=>{
         clearTimeout(timer)
         if(expired) return waiting.promise
+        elapsed('queue',queued)
         if(stillAddressed&&!stillAddressed()) return '群聊接话设置已变更。'
         return this.answer(e.text.trim(),room,user,now,model,cloud,e.photo,command)
       })
-      this.tail=job.then(()=>{},()=>{})
+      const done=job.then(()=>{},()=>{})
+      this.tails.set(lane,done)
+      void done.then(()=>{if(this.tails.get(lane)===done) this.tails.delete(lane)})
       try{answer=await Promise.race([job,waiting.promise])}catch(error){
         answer=error instanceof InvalidReply?'这次没能生成完整答复，请再试一次。':'本地服务暂时不可用，请稍后再试。'
       }

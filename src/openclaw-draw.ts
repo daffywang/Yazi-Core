@@ -4,6 +4,7 @@ import { mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { DrawImage, Picture } from './draw.ts'
+import { castBoard } from './cast-board.ts'
 import { binary } from './openclaw-gpt.ts'
 
 const profile=['--profile','yazi-art']
@@ -31,14 +32,30 @@ export function connectArt(executable=binary){
   if(order.status!==0) throw Error('draw login')
 }
 
-function classify(error:ExecFileException,info:string){
+// The OpenAI image provider prints "image auth selected" and "timeoutMs"
+// on normal requests. Neither is a failure. Never copy CLI text to QQ.
+export function artError(error:ExecFileException,raw:string){
+  const info=raw.replace(/\x1b\[[0-9;]*m/g,'').replace(/image auth selected:[^\r\n]*/gi,'')
+  if(error.killed||error.code==='ETIMEDOUT'||/\b(?:timeout|timed out|deadline exceeded|aborted|ETIMEDOUT|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT)\b|\b(?:408|504)\b/i.test(info))
+    return '生图超时了，没能及时拿到图片。可以稍后重试或简化画面。'
   if(error.code==='ENOENT'||/unknown (?:option|command)|unrecognized (?:command|argument)/i.test(info))
     return '本机 OpenClaw 还不支持这条生图命令，请在 Mac 上检查生图设置。'
-  if(/policy|moderation|safety|content_filter/i.test(info)) return '这次没能通过图片内容检查，请换一个画面描述。'
-  if(/quota|limit|too many requests|429|billing/i.test(info)) return '当前生图额度不足或请求过多，请查看账号用量后再试。'
-  if(/token|login|oauth|credential|auth|access|permission|401|403|not configured|not available|not supported/i.test(info))
-    return '当前生图授权不可用，请在 Mac 上检查 Codex 登录和账户权限。'
-  if(/timeout|timed out|deadline/i.test(info)||error.killed) return '这次画图用时太久，没能及时完成，请稍后再试。'
+  if(/content[_ -]?(?:filter|policy)|moderation[_ -]?(?:blocked|failed)|safety (?:violation|system|policy)|blocked by (?:the )?policy/i.test(info))
+    return '这次没能通过图片内容检查，请换一个画面描述。'
+  if(/\b413\b|too (?:many (?:input |reference )?images|large)|(?:payload|image|request|response|input|context).{0,35}(?:exceeds?|exceeded|size limit|maximum|too long)|invalid_image|unsupported_image|only (?:one|1) (?:input |reference )?image/i.test(info))
+    return '生图服务无法处理这次的图片数量、格式或大小。请检查参考图后再试。'
+  if(/\b429\b|quota|(?:rate|usage|billing|spend)[ _-]?limit|too many requests|insufficient credits/i.test(info))
+    return '当前生图额度不足或请求过多，请查看账号用量后再试。'
+  if(/\b401\b|\bunauthorized\b|invalid[_ -](?:grant|token|api[_ -]?key)|(?:oauth|credentials?|access token|refresh token|api key|authentication)(?: is)?[ _:-]+(?:missing|invalid|expired|failed|required|revoked)|(?:no|missing|expired|invalid) (?:api key|credentials?|access token|refresh token|oauth)|(?:please )?log in again/i.test(info))
+    return '生图登录缺失或已失效，请在 Mac 上检查 Codex 登录。'
+  if(/\b403\b|\bforbidden\b|permission_denied/i.test(info))
+    return '生图服务拒绝了这次请求，请检查账号权限或服务可用范围。'
+  if(/\b5\d\d\b|service unavailable|overloaded|server_error/i.test(info))
+    return '生图服务暂时不可用，请稍后再试。'
+  if(/fetch failed|network error|ECONN|EAI_AGAIN|ENOTFOUND|socket hang up|connection (?:error|reset|closed)/i.test(info))
+    return '没有连上生图服务，请检查 Mac 的网络后再试。'
+  if(/not supported|unsupported|not configured|not available|model_not_found|invalid_request|\b400\b/i.test(info))
+    return '生图模型或请求参数当前不可用，请在 Mac 上运行生图自测。'
   return '这次没能生成图片，请稍后再试或在 Mac 上运行生图自测。'
 }
 
@@ -77,13 +94,16 @@ export async function readArtwork(cwd:string,raw:string,edit:boolean):Promise<Pi
   }finally{await handle.close()}
 }
 
-export function openClawArt(executable=binary,timeout=118000):DrawImage{
+export function openClawArt(executable=binary,timeout=210000):DrawImage{
   return async(prompt,reference,signal,sheets=[])=>{
     const dir=await mkdtemp(join(tmpdir(),'yazi-art-'))
     try{
       const cwd=await realpath(dir)
-      if(sheets.length>3) throw Error('unexpected sheet count')
-      const edit=!!reference||sheets.length>0
+      signal.throwIfAborted()
+      let board
+      try{board=castBoard(sheets)}
+      catch{throw new ArtFailure('本机没能拼好角色三视图，请在 Mac 上检查更新和角色包。')}
+      const edit=!!reference||!!board
       const args=[...profile,'infer','image',edit?'edit':'generate','--model','openai/'+model,
         '--count','1','--quality','medium','--output-format','png','--output','./render.png',
         '--timeout-ms',String(Math.max(1000,timeout-5000)),'--json']
@@ -92,12 +112,11 @@ export function openClawArt(executable=binary,timeout=118000):DrawImage{
         await writeFile(join(cwd,file),reference.bytes,{flag:'wx',mode:0o600})
         args.push('--file','./'+file)
       }
-      // Each --file is a separate input. Preserve the same order as the
-      // numbered prompt, with a user-supplied photo always first.
-      for(const [i,sheet] of sheets.entries()){
-        signal.throwIfAborted()
-        const file='sheet-'+(i+1)+'.png'
-        await writeFile(join(cwd,file),sheet.bytes,{flag:'wx',mode:0o600})
+      // A single ordered reference for the entire cast. Never merge a
+      // user's editable original into the character sheet.
+      if(board){
+        const file='cast.'+board.ext
+        await writeFile(join(cwd,file),board.bytes,{flag:'wx',mode:0o600})
         args.push('--file','./'+file)
       }
       // infer image takes --prompt. Pass one argument directly without a shell.
@@ -106,14 +125,14 @@ export function openClawArt(executable=binary,timeout=118000):DrawImage{
       const raw=await new Promise<string>((resolve,reject)=>{
         const child=execFile(executable,args,{cwd,env:environment(),shell:false,timeout,signal,killSignal:'SIGKILL',
           maxBuffer:512*1024,encoding:'utf8'},(error,out,err)=>{
-            if(error) return reject(new ArtFailure(classify(error,out+'\n'+err)))
+            if(error) return reject(new ArtFailure(artError(error,out+'\n'+err)))
             resolve(out)
           })
         child.stdin?.end()
       })
       signal.throwIfAborted()
       const result=await readArtwork(cwd,raw,edit)
-      if(sheets.some(sheet=>sheet.bytes.equals(result.bytes))) throw Error('unchanged sheet')
+      if(board?.bytes.equals(result.bytes)||sheets.some(sheet=>sheet.bytes.equals(result.bytes))) throw Error('unchanged sheet')
       return result
     }catch(error){
       if(error instanceof ArtFailure) throw error

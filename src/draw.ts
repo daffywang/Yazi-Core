@@ -88,12 +88,13 @@ export function artPrompt(brief:string,reference:boolean,sheets:readonly Charact
   ]
   if(sheets.length){
     notes.push('本次出场的定稿角色为'+sheets.join('、')+'，以最后一次改动为准。')
-    notes.push('下列三视图只用于固定对应角色的外形。每张图的正、侧、背面是同一个角色，只画场景要求的人数。不要复刻三视图的排版、白底或标签。',
+    notes.push('下列三视图只用于固定对应角色的外形。每一行的正、侧、背面是同一个角色，只画场景要求的人数。不要复刻三视图的排版、白底或标签。',
       '以三视图为准，保持轮廓、五官、配色、头身和四肢比例，按要求改变动作、表情、服装和场景。漫画每格都保持同一角色设计，不串换特征。')
   }
   for(const role of roles){
     const i=sheets.indexOf(role)
-    notes.push((i<0?'':'图'+(i+(reference?2:1))+'是'+role+'的三视图。')+designs[role])
+    const position=sheets.length>1?'从上往下第'+(i+1)+'行':''
+    notes.push((i<0?'':'图'+(reference?2:1)+position+'是'+role+'的三视图。')+designs[role])
   }
   if(roles.length>1){
     if(roles.includes('鸭仔')) notes.push('同一透视下，鸭仔身高略高于同行伙伴。')

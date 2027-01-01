@@ -7,13 +7,21 @@ export function qqEvent(bot:string,frame:unknown,includeOrdinary=false):Event|nu
   if((t!=='GROUP_AT_MESSAGE_CREATE'&&(!includeOrdinary||t!=='GROUP_MESSAGE_CREATE'))||d?.author?.bot||d?.author?.is_bot) return null
   const sender=d?.author?.member_openid
   if(![bot,d?.id,d?.group_openid,sender].every(x=>typeof x==='string'&&x.trim())) return null
-  let text=typeof d.content==='string'?d.content:''
-  const self=Array.isArray(d.mentions)&&d.mentions.some((m:any)=>m?.is_you===true)
-  const token=text.includes('<@!'+bot+'>')||text.includes('<@'+bot+'>')
-  const mentioned=t==='GROUP_AT_MESSAGE_CREATE'||self||token
+  let text:string=typeof d.content==='string'?d.content:''
+  const mentions:any[]=Array.isArray(d.mentions)?d.mentions:[]
+  const ours=mentions.filter(m=>m?.is_you===true)
+  const ids=new Set([bot,...ours.flatMap(m=>[m.id,m.user_openid,m.member_openid]).filter(id=>typeof id==='string'&&id)])
+  // QQ may render a bot OpenID instead of the application ID. Strip only
+  // authenticated self-mentions. Never guess between multiple recipients.
+  const markup=/<@!?([a-zA-Z0-9_-]{1,256})>/g
+  const tags=[...text.matchAll(markup)]
+  const known=tags.some(m=>ids.has(m[1]))
+  const mentioned=t==='GROUP_AT_MESSAGE_CREATE'||ours.length>0||known
   if(mentioned){
-    text=text.replaceAll('<@!'+bot+'>','').replaceAll('<@'+bot+'>','').trim()
-    if(!token&&(self||t==='GROUP_AT_MESSAGE_CREATE')) text=text.replace(/^<@!?[^>]+>\s*/,'').replace(/^@鸭仔\s*/,'')
+    const alone=tags.length===1&&mentions.length===ours.length&&!known&&!/@鸭仔/.test(text)
+    text=text.replace(markup,(whole,id)=>ids.has(id)||alone?'':whole).trim()
+    if(!tags.length&&mentions.length===ours.length)
+      text=text.replace(/(^|[\s，,。！？!]|(?<=\p{Script=Han}))@鸭仔(?=$|[\s，,。！？!])/gu,'$1').trim()
   }
   return {bot,group:d.group_openid,sender,id:d.id,mentioned,text,...attachment(d.attachments)}
 }
