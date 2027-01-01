@@ -38,3 +38,34 @@ test('active installation rejects missing, corrupted and linked references witho
   assert.equal(existsSync(other),true)
   assert.deepEqual(db.load(cast),[])
 })
+
+test('download discovery recognizes browser duplicate names and ignores unrelated archives',t=>{
+  const root=mkdtempSync(join(tmpdir(),'yazi-download-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const db=characterSheets(root,root)
+  for(const name of ['other.zip','Yazi-Cast-v1.7.zip.crdownload','Yazi-Cast-v1.70.zip','Yazi-Cast-v1.7-notes']){
+    writeFileSync(join(root,name),'unrelated')
+  }
+  assert.throws(()=>db.install(),/cast missing/)
+  for(const name of ['Yazi-Cast-v1.7 (1).zip','Yazi-Cast-v1.7(2).zip','Yazi-Cast-v1.7 2','Yazi-Cast-v1.7-3.ZIP']){
+    const file=join(root,name)
+    writeFileSync(file,'unfinished')
+    assert.throws(()=>db.install(),/cast source/)
+    rmSync(file)
+  }
+  assert.match(db.status(),/未开启/)
+})
+
+test('interactive fallback preserves settings on cancel and never replaces an explicit path',t=>{
+  const root=mkdtempSync(join(tmpdir(),'yazi-pick-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const db=characterSheets(root,root)
+  const reasons:string[]=[]
+  const cancel=(reason:string)=>{reasons.push(reason);return ''}
+  assert.throws(()=>db.install(undefined,cancel),/cast cancelled/)
+  writeFileSync(join(root,'Yazi-Cast-v1.7.zip'),'truncated')
+  assert.throws(()=>db.install(undefined,cancel),/cast cancelled/)
+  assert.throws(()=>db.install(join(root,'missing.zip'),cancel),/cast missing/)
+  assert.deepEqual(reasons,['cast missing','cast source'])
+  assert.deepEqual(readdirSync(root),['Yazi-Cast-v1.7.zip'])
+})

@@ -143,12 +143,21 @@ function showGPT(access:Directory){
   console.log(policy.search?'联网搜索已开启 · '+usage(policy.searches):'联网搜索已关闭。')
 }
 
+function chooseCast(reason:string){
+  console.log(errors[reason]??'未能自动导入三视图。')
+  console.log('请在弹窗中选择下载的 ZIP。若已解压，请打开文件夹选择其中的 yazi.png。')
+  try{
+    const script='try\nset f to choose file with prompt "选择三视图 ZIP，或解压后的 yazi.png"\nreturn POSIX path of f\non error number -128\nreturn ""\nend try'
+    return execFileSync('/usr/bin/osascript',['-e',script],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trimEnd()
+  }catch{throw Error('cast picker')}
+}
+
 async function main(){
   if(process.platform!=='darwin') throw Error('platform')
   process.umask(0o077)
   prepare()
   if(command==='--cast-install'){
-    sheets.install(process.argv[3])
+    sheets.install(process.argv[3],process.stdin.isTTY?chooseCast:undefined)
     console.log(sheets.status())
     console.log('生图时会向 OpenAI 发送出场角色的三视图。安装不调用模型，不改变原有生图授权。')
     return
@@ -319,7 +328,11 @@ async function main(){
 }
 
 const errors:Record<string,string>={
-  'cast source':'未找到完整原版三视图。请把 Yazi-Cast-v1.7.zip 或同名解压文件夹放在下载目录，或在 --cast-install 后指定完整路径。',
+  'cast missing':'没有找到角色包。请先下载 Yazi-Cast-v1.7.zip，或在 --cast-install 后指定文件的完整路径。',
+  'cast permission':'终端无法读取角色包。请检查下载目录的访问权限，或选择你能读取的副本。',
+  'cast source':'未通过三视图校验。请使用下载完整的原版 ZIP，或双击解压后选择其中的 yazi.png。',
+  'cast picker':'无法打开文件选择窗口。请在 --cast-install 后加一个空格，把 ZIP 拖进终端再回车。',
+  'cast cancelled':'已取消选择，原有角色设置未变。',
   'cast file':'三视图校验失败，请用原版角色包重新执行 --cast-install。',
   'draw cli':'当前 OpenClaw 缺少所需的 infer image generate 选项，请检查版本。没有开启新的生图授权。',
   'draw login':'生图登录或账户选择未成功。请核对 OpenClaw 的 OpenAI Codex OAuth 支持，原有文字聊天设置未更改。',

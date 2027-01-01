@@ -182,7 +182,7 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --stop && bash sc
 
 ### v1.7 · 按出场角色自动参考三视图
 
-生图已开启的用户只需安装一次。将原版 `Yazi-Cast-v1.7.zip` 放在 Mac 的下载目录，Safari 自动解压为同名文件夹也可以。安装时若 macOS 询问是否允许终端访问下载目录，请核对来源。安装不会扫码、登录、试画或扩大 QQ 授权范围。
+生图已开启的用户只需安装一次。将原版 `Yazi-Cast-v1.7.zip` 放在 Mac 的下载目录，Safari 自动解压为同名文件夹也可以。重复下载带有数字后缀的副本会一并检查。若自动查找失败，交互终端会弹出选择窗口，请选原版 ZIP，或打开解压后的文件夹选择其中的 `yazi.png`。取消选择不会更改原设置。安装时若 macOS 询问是否允许终端访问下载目录，请核对来源。安装不会扫码、登录、试画或扩大 QQ 授权范围。
 
 ```sh
 cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --cast-install && bash scripts/mac-qq.sh --stop && bash scripts/mac-qq.sh --online && bash scripts/mac-qq.sh --status
