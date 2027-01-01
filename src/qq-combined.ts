@@ -1,3 +1,4 @@
+import type { Sheets } from './character-sheets.ts'
 import { drawingRequest, type DrawImage } from './draw.ts'
 import { DrawReplies, canDraw, type SendPicture } from './qq-draw.ts'
 import { GroupSocial } from './group-social.ts'
@@ -12,7 +13,7 @@ import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
 import { Directory, deliveryLabels, type Delivery, type Kind } from './qq-access.ts'
 
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {generate?:DrawImage,deliver?:SendPicture,access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {sheets?:Sheets,generate?:DrawImage,deliver?:SendPicture,access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -33,9 +34,9 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lookup,weather,generate,deliver,fetchImage=downloadQQImage}:Options){
+export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lookup,weather,sheets,generate,deliver,fetchImage=downloadQQImage}:Options){
   const directory=access??new Directory(':memory:',app)
-  const art=new DrawReplies({generate,deliver,clock,send,fetchImage})
+  const art=new DrawReplies({sheets,generate,deliver,clock,send,fetchImage})
   const run=sharedModel(model,clock)
   type Peer={core:Core,attention:GroupAttention,active:number,removed:boolean}
   const peers=new Map<number,Peer>()

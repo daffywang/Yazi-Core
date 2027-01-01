@@ -7,7 +7,8 @@ import { QQBot, MediaFileType } from '@tencent-connect/qqbot-nodejs'
 import { dispatchEvent } from '@tencent-connect/qqbot-nodejs/protocol'
 import { combined } from '../src/qq-combined.ts'
 import { Directory } from '../src/qq-access.ts'
-import { artPrompt, drawingRequest, type DrawImage } from '../src/draw.ts'
+import type { Sheets } from '../src/character-sheets.ts'
+import { artPrompt, characters, drawingRequest, namedScene, type DrawImage } from '../src/draw.ts'
 import { qqPictures } from '../src/qq-online.ts'
 import { ArtFailure } from '../src/openclaw-draw.ts'
 
@@ -15,7 +16,7 @@ const png={ext:'png' as const,bytes:Buffer.from('rendered-image')}
 const photo={attachments:[{content_type:'image/png',url:'https://gchat.qpic.cn/image',size:100}]}
 const sketch='画一张鸭仔在大阪吃炸虾串的插画'
 
-function fixture(t:TestContext,generate:DrawImage=async()=>png){
+function fixture(t:TestContext,generate:DrawImage=async()=>png,sheets?:Sheets){
   const folder=mkdtempSync(join(tmpdir(),'draw-qq-'))
   const file=join(folder,'grants.sqlite')
   const admin=new Directory(file,'bot')
@@ -53,7 +54,7 @@ function fixture(t:TestContext,generate:DrawImage=async()=>png){
     return {id:'ok',timestamp:now} as any
   }
   let access=new Directory(file,'bot')
-  const launch=()=>combined({access,app:'bot',path:join(folder,'room.sqlite'),clock:()=>now,
+  const launch=()=>combined({access,sheets,app:'bot',path:join(folder,'room.sqlite'),clock:()=>now,
     model:async input=>{logs.chat.push(input.question);return '本地'},
     gpt:async input=>{logs.chat.push(input);return 'GPT'},
     send:async(_,line)=>{logs.texts.push(line)},deliver:qqPictures(bot),
@@ -226,4 +227,88 @@ test('capability status in QQ follows drawing authorization without using an ima
   await b.post('鸭仔，你会画画吗？',true)
   assert.match(b.texts.at(-1)!,/还不能/)
   assert.equal(b.images.length+b.chat.length+b.prompts.length,0)
+})
+
+const sampleSheets:Sheets=roles=>roles.map(r=>({ext:'png',bytes:Buffer.from(r)}))
+const hotpot='鸭仔，画一张你和蛤蟆子偷偷吃火锅，被师傅猫发现的漫画。'
+const trio=['鸭仔','师傅猫','蛤蟆子']
+
+test('select distinct cast by subject, not the addressee, and honor changed scenes',()=>{
+  for(const [text,expected] of [
+    ['鸭仔，画一张大阪夜景',[]],['鸭仔，请帮我画一张师父猫的照片',['师傅猫']],
+    ['画一张你们仨的合影',trio],['画一张鸭仔和鸭仔自己的倒影',['鸭仔']],
+    ['生成一张鸭仔吃cheesecake照片',['鸭仔']],['画一张师傅猫和小青蛙',['师傅猫','蛤蟆子']],
+    ['画一张你自己的头像',['鸭仔']],['画一张你觉得好看的风景',[]],
+    ['画一张三人组的合影，去掉师傅猫',['鸭仔','蛤蟆子']]
+  ] as const){
+    const request=drawingRequest(text,false)
+    assert.ok(request&&'brief' in request,text)
+    assert.deepEqual(characters(request.brief),expected,text)
+  }
+  assert.deepEqual(characters('画一张你们仨的合影\n这一版的改动：只画师傅猫\n这一版的改动：换成黄昏'),['师傅猫'])
+  const aliases=[{alias:'Mio',role:'师傅猫'},{alias:'F',role:'蛤蟆子'}]
+  assert.equal(namedScene('画一张你和Mio、F在SFO看3D电影',aliases),'画一张你和师傅猫、蛤蟆子在SFO看3D电影')
+  assert.equal(namedScene('画一张你和我在海边',aliases,'师傅猫'),'画一张你和师傅猫在海边')
+  assert.equal(namedScene('画一张你和我在海边',aliases,'其他'),'画一张你和我在海边')
+})
+
+test('DM and group drawings attach only selected sheets and only same-person text scenes continue',async t=>{
+  const sent:string[][]=[]
+  const b=fixture(t,async(_,photo,signal,refs)=>{
+    sent.push((refs??[]).map(i=>i.bytes.toString()))
+    return png
+  },sampleSheets)
+  await b.post(sketch)
+  await b.post(hotpot,true,'cat')
+  await b.post('再画一张，换成黄昏',true,'cat')
+  await b.post('再画一张，换成夜景',true,'frog')
+  await b.post('再画一张，只画师傅猫',true,'cat')
+  await b.post('鸭仔，画一张山水画',true,'cat')
+  await b.post('再画一张，换成雪景')
+  assert.deepEqual(sent,[['鸭仔'],trio,trio,['师傅猫'],[],['鸭仔']])
+  assert.match(b.prompts[1],/图1是鸭仔.*\n图2是师傅猫.*\n图3是蛤蟆子/)
+  assert.match(b.prompts[1],/正、侧、背面是同一个角色/)
+  assert.doesNotMatch(b.prompts[4],/三视图|鸭仔|蛤蟆子|师傅猫/)
+  assert.deepEqual(b.downloads,[])
+  assert.equal(b.images.length,6)
+})
+
+test('request photo is first, with up to three matching sheets, and never reused on repeat',async t=>{
+  const sent:Array<[boolean,number]>=[]
+  const b=fixture(t,async(_,photo,signal,refs)=>{
+    sent.push([!!photo,refs?.length??0])
+    return png
+  },sampleSheets)
+  await b.post('给这张图加上鸭仔、师傅猫、蛤蟆子',false,'me',photo)
+  await b.post('再画一张')
+  assert.deepEqual(sent,[[true,3]])
+  assert.match(b.prompts[0],/图1是用户的原图/)
+  assert.match(b.prompts[0],/图2是鸭仔.*\n图3是师傅猫.*\n图4是蛤蟆子/)
+  assert.equal(b.downloads.length,1)
+  b.admin.configure({vision:false},b.now())
+  await b.post('给这张图加上鸭仔',false,'me',photo)
+  await b.post(sketch)
+  assert.deepEqual(sent,[[true,3],[false,1]])
+  assert.equal(b.downloads.length,1)
+})
+
+test('an invalid or partial installation stops before downloading or spending GPT quota',async t=>{
+  for(const load of [()=>{throw Error('local path')},()=>[png]]){
+    const b=fixture(t,undefined,load)
+    await b.post(hotpot,true,'cat',photo)
+    assert.equal(b.prompts.length+b.downloads.length+b.images.length,0)
+    assert.match(b.texts[0],/三视图/)
+    assert.doesNotMatch(b.texts[0],/local path/)
+    assert.equal(b.admin.policy(b.now())?.used,0)
+  }
+})
+
+test('only a paired group resolves the operator-configured public character aliases',async t=>{
+  const b=fixture(t,undefined,sampleSheets)
+  b.admin.roster().setup('Mint','B')
+  await b.post('鸭仔，画一张Mint和B的合影',true,'a')
+  assert.match(b.prompts[0],/图1是师傅猫.*\n图2是蛤蟆子/)
+  assert.doesNotMatch(b.prompts[0],/Mint|和B/)
+  await b.post('画一张Mint和B的合影')
+  assert.doesNotMatch(b.prompts[1],/三视图|师傅猫|蛤蟆子/)
 })

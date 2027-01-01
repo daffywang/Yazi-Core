@@ -10,6 +10,7 @@ import { binary, openClawGPT } from './openclaw-gpt.ts'
 import { publicSearch } from './online-search.ts'
 import { ArtFailure, connectArt, openClawArt } from './openclaw-draw.ts'
 import { UploadError, type SendPicture } from './qq-draw.ts'
+import { characterSheets, cast } from './character-sheets.ts'
 import { artPrompt } from './draw.ts'
 import { combined } from './qq-combined.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
@@ -20,6 +21,7 @@ const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
 const script='bash scripts/mac-qq.sh '
 const db=join(storage,'access.sqlite')
+const sheets=characterSheets(storage)
 const modelReady=()=>ready(qqProfile.model).catch(()=>false)
 
 // The graphical app may not be running yet at login. Never download a model here.
@@ -41,7 +43,7 @@ export function qqPictures(bot:QQBot):SendPicture{
 }
 
 export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq'),generate=openClawArt()){
-  const hub=combined({app:bot.appId,access,model,generate,deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
+  const hub=combined({app:bot.appId,access,model,generate,sheets:sheets.load,deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
   let generation=0
@@ -134,6 +136,7 @@ function showGPT(access:Directory){
   console.log(policy.vision?'图片识别已开启 · 触发识图的图片会发送给 OpenAI。':'图片识别已关闭。')
   const artScope=policy.drawing===2&&policy.groupId?'私聊 #'+policy.id+' + 群聊 #'+policy.groupId:'私聊 #'+policy.id
   console.log(policy.drawing?'图片生成已开启 · '+artScope+' · Codex OAuth · 以实际出图为准。':'图片生成已关闭。')
+  console.log(sheets.status())
   const info=access.personal.stats(policy.id)
   if(policy.search) console.log('公开网页阅读已开启 · 可以直接发送公开 HTTPS 链接。')
   console.log('仅回复来信 · 本人订阅 '+info.count+' 个 · 未查阅结果 '+info.unread+' 条'+(policy.search?'':' · 已暂停'))
@@ -144,6 +147,17 @@ async function main(){
   if(process.platform!=='darwin') throw Error('platform')
   process.umask(0o077)
   prepare()
+  if(command==='--cast-install'){
+    sheets.install(process.argv[3])
+    console.log(sheets.status())
+    console.log('生图时会向 OpenAI 发送出场角色的三视图。安装不调用模型，不改变原有生图授权。')
+    return
+  }
+  if(command==='--cast-off'){
+    sheets.remove()
+    console.log('已关闭自动参考并删除安装副本，下载文件和生图授权保留。')
+    return
+  }
   if(worker) report('starting')
   const setup=command==='--online'||command==='--relink'
   const running=!worker&&loaded()
@@ -167,6 +181,7 @@ async function main(){
     if(worker) return await run(creds,access)
     if(command==='--forget'){
       access.clear()
+      sheets.remove()
       store.deleteCredential()
       console.log('已清除本机 QQ 授权、配对和未用邀请码。群约定仍保留。')
       return
@@ -230,9 +245,11 @@ async function main(){
       if(!policy) throw Error('no gpt policy')
       if(command==='--draw-test'){
         if(!policy.drawing) throw Error('draw disabled')
-        console.log('正在用生图账户试画一张小黑鸭。会占用一次生图用量，不会发到 QQ。')
+        const refs=sheets.load(cast)
+        const scene=refs.length?'画一张鸭仔、师傅猫和蛤蟆子并肩站在一起的全身照。':'一只原创黑色绒毛鸭仔，手捧小花，浅蓝背景。'
+        console.log('生图自测 · 附带三视图 '+refs.length+' 张。会占用一次生图用量，不会发到 QQ。')
         try{
-          const picture=await openClawArt()(artPrompt('一只原创黑色绒毛鸭仔，手捧小花，浅蓝背景。',false),undefined,AbortSignal.timeout(125000))
+          const picture=await openClawArt()(artPrompt(scene,false,refs.length?cast:[]),undefined,AbortSignal.timeout(125000),refs)
           console.log('生图自测通过 · '+picture.ext+' · '+picture.bytes.length+' 字节 · 临时图片已清理。')
         }catch(error){
           if(error instanceof ArtFailure) console.error(error.message)
@@ -302,6 +319,8 @@ async function main(){
 }
 
 const errors:Record<string,string>={
+  'cast source':'未找到完整原版三视图。请把 Yazi-Cast-v1.7.zip 或同名解压文件夹放在下载目录，或在 --cast-install 后指定完整路径。',
+  'cast file':'三视图校验失败，请用原版角色包重新执行 --cast-install。',
   'draw cli':'当前 OpenClaw 缺少所需的 infer image generate 选项，请检查版本。没有开启新的生图授权。',
   'draw login':'生图登录或账户选择未成功。请核对 OpenClaw 的 OpenAI Codex OAuth 支持，原有文字聊天设置未更改。',
   'draw changed':'登录期间授权已变更，请核对 --status 后重试。',

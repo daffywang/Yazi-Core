@@ -1,6 +1,7 @@
+import type { Sheets } from './character-sheets.ts'
 import type { DirectEvent } from './core.ts'
 import type { Directory } from './qq-access.ts'
-import { artPrompt, type Drawing, type DrawImage, type Picture } from './draw.ts'
+import { artPrompt, characters, namedScene, type Drawing, type DrawImage, type Picture } from './draw.ts'
 import { ArtFailure } from './openclaw-draw.ts'
 import { PhotoError, type ImageBytes } from './qq-image.ts'
 
@@ -8,7 +9,7 @@ type Target=Readonly<{scope:'group'|'c2c',targetId:string,msgId:string}>
 export type SendPicture=(target:Target,image:Picture,valid:()=>boolean)=>Promise<void>
 export class UploadError extends Error {}
 type Dependencies={
-  clock:()=>number,generate?:DrawImage,deliver?:SendPicture,
+  clock:()=>number,sheets?:Sheets,generate?:DrawImage,deliver?:SendPicture,
   send:(target:Target,line:string)=>Promise<unknown>,fetchImage:(url:string)=>Promise<ImageBytes>
 }
 type Job={
@@ -69,6 +70,10 @@ export class DrawReplies{
     if(event.photo&&'error' in event.photo) return notice(event.photo.error)
     if(event.photo&&!policy.vision) return notice('这个窗口未开启图片识别，没有读取原图。可以只发文字描述来画。')
     let brief=request.brief
+    if(group&&this.deps.sheets){
+      const self=access.friend(grant,event.sender,true).name()
+      brief=namedScene(brief,access.roster().list(),self)
+    }
     if(request.repeat){
       const last=this.previous(grant,event.sender,policy.version,revision)
       if(!last||event.photo) return notice('请重新描述要画的内容。需要改图时，记得把原图和要求一起发来。')
@@ -86,6 +91,12 @@ export class DrawReplies{
     let expired=false
     const timer=setTimeout(()=>{expired=true;controller.abort()},remaining)
     try{
+      const roles=characters(brief)
+      let sheets:ImageBytes[]
+      try{
+        sheets=this.deps.sheets?.(roles)??[]
+        if(sheets.length&&sheets.length!==roles.length) throw Error('partial')
+      }catch{return notice('三视图没有通过校验，已暂停这张图。请在 Mac 上重新安装角色包。')}
       let image:ImageBytes|undefined
       if(event.photo){
         try{image=await fetchImage(event.photo.url)}
@@ -95,7 +106,7 @@ export class DrawReplies{
       if(!access.reserveGPT(grant,policy.version,message,clock())) return notice('本次没有生成图片，请检查授权和可用次数。')
       let picture:Picture
       try{
-        picture=await generate(artPrompt(brief,!!image),image,controller.signal)
+        picture=await generate(artPrompt(brief,!!image,sheets.length?roles:[]),image,controller.signal,sheets)
       }catch(err){
         if(expired&&!this.closed&&allowed()&&clock()-stamp<150000&&access.policy(clock())?.version===policy.version){
           try{await send(target,'画图超时了，请稍后再试。');return 'sent'}catch{return 'unknown'}

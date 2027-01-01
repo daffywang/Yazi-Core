@@ -78,16 +78,26 @@ export async function readArtwork(cwd:string,raw:string,edit:boolean):Promise<Pi
 }
 
 export function openClawArt(executable=binary,timeout=118000):DrawImage{
-  return async(prompt,reference,signal)=>{
+  return async(prompt,reference,signal,sheets=[])=>{
     const dir=await mkdtemp(join(tmpdir(),'yazi-art-'))
     try{
       const cwd=await realpath(dir)
-      const args=[...profile,'infer','image',reference?'edit':'generate','--model','openai/'+model,
+      if(sheets.length>3) throw Error('unexpected sheet count')
+      const edit=!!reference||sheets.length>0
+      const args=[...profile,'infer','image',edit?'edit':'generate','--model','openai/'+model,
         '--count','1','--quality','medium','--output-format','png','--output','./render.png',
         '--timeout-ms',String(Math.max(1000,timeout-5000)),'--json']
       if(reference){
         const file='input.'+reference.ext
         await writeFile(join(cwd,file),reference.bytes,{flag:'wx',mode:0o600})
+        args.push('--file','./'+file)
+      }
+      // Each --file is a separate input. Preserve the same order as the
+      // numbered prompt, with a user-supplied photo always first.
+      for(const [i,sheet] of sheets.entries()){
+        signal.throwIfAborted()
+        const file='sheet-'+(i+1)+'.png'
+        await writeFile(join(cwd,file),sheet.bytes,{flag:'wx',mode:0o600})
         args.push('--file','./'+file)
       }
       // infer image takes --prompt. Pass one argument directly without a shell.
@@ -102,7 +112,9 @@ export function openClawArt(executable=binary,timeout=118000):DrawImage{
         child.stdin?.end()
       })
       signal.throwIfAborted()
-      return await readArtwork(cwd,raw,!!reference)
+      const result=await readArtwork(cwd,raw,edit)
+      if(sheets.some(sheet=>sheet.bytes.equals(result.bytes))) throw Error('unchanged sheet')
+      return result
     }catch(error){
       if(error instanceof ArtFailure) throw error
       throw new ArtFailure('没有拿到可发送的图片。请在 Mac 上运行生图自测。')

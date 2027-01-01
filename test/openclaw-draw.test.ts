@@ -20,7 +20,8 @@ function setup(t:TestContext){
     'const args=process.argv.slice(2)',
     "const value=key=>args[args.indexOf(key)+1]",
     "const ref=args.includes('--file')?fs.readFileSync(value('--file')).toString('base64'):null",
-    "fs.appendFileSync("+JSON.stringify(calls)+",JSON.stringify({args,cwd:process.cwd(),ref,key:!!process.env.OPENAI_API_KEY})+'\\n')",
+    "const files=args.flatMap((arg,i)=>arg==='--file'?[fs.readFileSync(args[i+1]).toString('base64')]:[])",
+    "fs.appendFileSync("+JSON.stringify(calls)+",JSON.stringify({args,cwd:process.cwd(),ref,files,key:!!process.env.OPENAI_API_KEY})+'\\n')",
     "if(args.includes('--help')){console.log('--output --model --prompt');process.exit(0)}",
     "if(args.includes('auth')) process.exit(0)",
     "const task=args.includes('edit')?'image.edit':'image.generate'",
@@ -108,4 +109,22 @@ test('refuse symlinks, hard links, external paths, malformed files and extra ima
   for(const invalid of [raw('./input.png'),raw(resolve(dir,'../render.png')),raw(file,{outputs:[{path:file},{path:file}]}),
     raw(file,{transport:'gateway'}),raw(file,{provider:'other'}),raw(file,{model:'other'}),raw(file,{capability:'image.edit'}),raw(file,{ok:false})])
     await assert.rejects(readArtwork(dir,invalid,false))
+})
+
+test('image edit passes each sheet as an ordered --file and cleans up even when the model echoes a sheet',async t=>{
+  const b=setup(t)
+  const invoke=openClawArt(b.executable)
+  const refs=['one','two','three'].map(s=>({ext:'png' as const,bytes:Buffer.from(s)}))
+  await invoke('comic',undefined,signal,refs)
+  await invoke('edit photo',png,signal,refs)
+  await assert.rejects(invoke('echo',undefined,signal,[png]),/没有拿到/)
+  const calls=b.read()
+  assert.equal(calls.length,3)
+  const files=refs.map(i=>i.bytes.toString('base64'))
+  assert.deepEqual(calls[0].files,files)
+  assert.deepEqual(calls[1].files,[data,...files])
+  for(const {args,cwd} of calls){
+    assert.equal(args[4],'edit')
+    assert.equal(existsSync(cwd),false)
+  }
 })
