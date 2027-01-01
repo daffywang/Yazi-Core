@@ -70,6 +70,7 @@ if [[ "${1:-}" != "--resume" ]]; then
   echo "本账户已预登记原备份设备。使用钥匙串在本机签名，无需手动填写 Cloudflare 令牌。"
   echo "打开 https://q.qq.com/#/apps?tab=1 选择鸭仔，进入开发设置 → 事件订阅与回调。暂不切换。"
   read -r -p "准备好复制 Webhook 地址时按回车 " </dev/tty
+  qq --circle-on
   qq --handoff-prepare
   echo "确认能设置 Webhook 后再停止直连。切换时请不要复制其他内容。"
   read -r -p "准备好切换时按回车，暂不切换可按 Ctrl+C " </dev/tty

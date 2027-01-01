@@ -1,3 +1,4 @@
+import {people,guests} from './people.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { clean, extract } from './friend-signals.ts'
 import { personalBook,sharedScenes } from './lifetime-store.ts'
@@ -27,6 +28,13 @@ function scopes(db:DatabaseSync,pair:Pair){
       JOIN group_cast c ON c.grant_id=l.room AND c.member=l.member AND c.role=l.role
       WHERE l.dm=? AND l.room=? AND l.ticket IS NULL`).get(pair.id,pair.groupId) as Scope|undefined
     if(dm)list.push(dm)
+    if(db.prepare('SELECT 1 FROM circles WHERE room=?').get(pair.groupId)){
+      for(const w of people(db,pair.groupId)){
+        if(w.dm===pair.id||w.role!=='师傅猫')continue
+        const paused=db.prepare('SELECT paused FROM friends WHERE grant_id=? AND member=?').get(w.dm,w.sender)?.paused
+        list.push({id:w.dm,member:w.sender,slot:'dm:'+w.peer,paused:Number(paused)})
+      }
+    }
   }
   return list
 }
@@ -42,7 +50,13 @@ export function projection(db:DatabaseSync,pair:Pair){
     const last=book?db.prepare('SELECT id,at FROM book_focus WHERE dm=? AND key=? AND at>?').get(id,book.key,Date.now()-120000):undefined
     return {slot,notes,rows,edition:book?.key,last}
   })
-  return {slots,shared:pair.groupId?sharedScenes(db,pair.groupId):[]}
+  const room=pair.groupId
+  const routes=room&&db.prepare('SELECT 1 FROM circles WHERE room=?').get(room)?{
+    cat:people(db,room).find(w=>w.role==='师傅猫'&&w.dm!==pair.id)?.peer,
+    guests:guests(db,room).map(w=>({peer:w.peer,member:w.member})),
+    introduced:db.prepare('SELECT member FROM friends WHERE grant_id=? AND name IS NOT NULL').all(room).map(w=>w.member)
+  }:undefined
+  return {slots,shared:room?sharedScenes(db,room):[],...(routes?{routes}:{})}
 }
 // One SQLite transaction per event, including the persistent replay marker.
 export function applyChanges(db:DatabaseSync,pair:Pair,voice:VoiceTurns,changes:Delta[]){
@@ -56,7 +70,7 @@ export function applyChanges(db:DatabaseSync,pair:Pair,voice:VoiceTurns,changes:
       if(!scope)throw Error('standby-identity')
       const first=db.prepare('INSERT OR IGNORE INTO standby_seen VALUES(?,?)').run(id,scope.id).changes
       if(first){
-        const friend=new Friend(db,scope.id,scope.member,slot!=='dm',voice)
+        const friend=new Friend(db,scope.id,scope.member,slot!=='dm'&&!slot.startsWith('dm:'),voice)
         if(change.focus){
           const book=slot==='dm'?personalBook(db,scope.id,scope.member):undefined
           if(book&&book.key===change.edition&&book.rows.some(r=>r.id===change.focus)&&at>Date.now()-120000){

@@ -25,7 +25,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v4.1.2'
+const release='鸭仔 v4.2.0'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -200,11 +200,12 @@ function showGPT(access:Directory){
   const policy=access.policy()
   if(!policy) return console.log('QQ 的 GPT 调用已关闭。')
   const mode=policy.mode==='auto'?'自动模式':'手动模式'
-  const scope=policy.groupId?'GPT 私聊 #'+policy.id+' + 群聊 #'+policy.groupId:'GPT 仅私聊 #'+policy.id
+  const dms=access.list().filter(g=>g.kind==='dm'&&access.policyFor(g.id)?.id===g.id).map(g=>'#'+g.id).join('、')
+  const scope=policy.groupId?'GPT 私聊 '+dms+' + 群聊 #'+policy.groupId:'GPT 仅私聊 #'+policy.id
   const usage=(n:number)=>'过去 24 小时已用 '+n+(policy.unlimited?' 次 · 本地不限次':'/'+policy.cap+' 次')
   console.log(scope+' · '+mode+' · '+usage(policy.used))
   console.log(policy.vision?'图片识别已开启 · 触发识图的图片会发送给 OpenAI。':'图片识别已关闭。')
-  const artScope=policy.drawing===2&&policy.groupId?'私聊 #'+policy.id+' + 群聊 #'+policy.groupId:'私聊 #'+policy.id
+  const artScope='私聊 '+dms+(policy.drawing===2&&policy.groupId?' + 群聊 #'+policy.groupId:'')
   console.log(policy.drawing?'图片生成已开启 · '+artScope+' · Codex OAuth · 以实际出图为准。':'图片生成已关闭。')
   console.log(sheets.status())
   const info=access.personal.stats(policy.id)
@@ -285,6 +286,28 @@ async function main(){
     if(command==='--life-remove'){
       access.life(true)
       console.log('已移除当前关联的本机历史档案。原始文件与自动记忆保留。')
+      return
+    }
+    if(command==='--circle-on'){
+      access.enableCircle()
+      console.log('已开启跨入口认人。师傅猫可私聊发「我是师傅猫」，按提示在群里核对一次。')
+      return
+    }
+    if(command==='--friend-web'){
+      if(!access.circle())throw Error('handoff-link')
+      const code=access.startWeb()
+      console.log('在你自己的 QQ 私聊发下行，限本人在这台 Mac 打开的网页使用。五分钟内有效。')
+      console.log('确认网页 '+code)
+      for(let i=0;i<300;i++){
+        const book=access.webBook(code)
+        if(book){
+          const {openBook}=await import('./lifetime-web.ts')
+          await openBook(book,()=>access.webBook(code)?.key,sheets.load,ollama(fetch,'qq'),access.webMemory(book.key,code))
+          return
+        }
+        await sleep(1000)
+      }
+      console.log('网页核对已过期，未打开任何记忆。')
       return
     }
     if(command==='--life-web'){
@@ -531,6 +554,7 @@ async function main(){
       for(const line of access.modelSummary(g.id)) console.log('  近 24 小时 · '+line)
     }
     cloudStatus(access.cloud)
+    if(access.circle())console.log('同一只鸭仔 · 已开启跨入口认人 · 按本人账号关联私聊、群聊和网页')
     if(access.relayed()){
       const sync=access.relayState()
       console.log('跨渠道记忆 · '+(!sync?'未开启或等待连接':sync.failed?'同步异常，正在重试':'最近同步成功')+(sync?' · '+new Date(Number(sync.at)).toLocaleString():''))

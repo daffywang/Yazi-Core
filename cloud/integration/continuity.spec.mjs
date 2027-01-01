@@ -73,3 +73,30 @@ test('continuity POST rejects wrong purpose, modified body, replay and revocatio
   await env.HUB.getByName(key).revoke()
   expect((await post(token())).status).toBe(403)
 })
+test('two linked people share a group, have different DM slots and never inherit the other private album',async()=>{
+  await runInDurableObject(env.HUB.getByName('circle'),async(_obj,ctx)=>{
+    const m=new StandbyMemory(ctx.storage,env.QQ_APP_SECRET,p)
+    const peer='c'.repeat(64),slot='dm:'+peer
+    const routes={cat:peer,guests:[],introduced:[]}
+    const cat={slot,notes:[{kind:'喜欢',subject:'草莓',body:'我喜欢草莓',at:50}]}
+    const slots=[...snapshot.slots,cat]
+    expect(m.exchange({snapshot:{slots,routes}}).ready).toBe(true)
+    expect(m.route(false,peer,false)).toBe('cat')
+    expect(m.route(false,'z'.repeat(64),false)).toBeUndefined()
+    expect(m.route(false,'z'.repeat(64),true)).toBe('hello')
+    const ask=(text,extra={})=>m.answer({text,role:'师傅猫',slot,digest:'f'.repeat(64),...extra})
+    expect(ask('我喜欢什么？')).toContain('草莓')
+    expect(ask('我喜欢什么？',{group:true})).toContain('奶茶')
+    expect(ask('还记得植物园吗？')).toBeUndefined()
+    expect(ask('我喜欢什么？',{role:'蛤蟆子',slot:undefined})).toContain('薄荷')
+    ask('我喜欢椰奶')
+    expect(m.pending().at(-1).slot).toBe(slot)
+    expect(ask('我喜欢什么？')).toContain('椰奶')
+    expect(ask('我喜欢什么？',{role:'蛤蟆子',slot:undefined})).toContain('薄荷')
+    expect(()=>m.exchange({snapshot:{slots,routes:{...routes,cat:p.dm}}})).toThrow()
+    expect(()=>m.exchange({snapshot:{slots:[{...cat,rows:snapshot.slots[0].rows}],routes}})).toThrow()
+    m.exchange({snapshot,ack:m.pending().at(-1).seq})
+    expect(m.route(false,peer,false)).toBeUndefined()
+    expect(ask('我喜欢什么？')).toBeUndefined()
+  })
+})

@@ -6,7 +6,7 @@ import { authenticate,policyDigest,retirement,inspection,continuity } from '../s
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { character, firstPerson } from '../src/character.ts'
-import { cast,clean,duckReply } from '../src/friend-signals.ts'
+import { cast,clean,duckReply,introduction } from '../src/friend-signals.ts'
 import { sensitive } from '../src/sensitive.ts'
 
 const hash=(...parts)=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -47,14 +47,16 @@ function incoming(p,frame){
   const target=group?d.group_openid:actor
   if(!id(actor)||!id(target)||actor===p.appId||dm&&(d.group_openid||d.author?.member_openid)) return
   let text=String(d.content??'').trim(),role,quiet=false
+  let extra
   if(dm){
-    if(hash(app,'dm',target)!==p.dm) return
-    role=p.role
+    const peer=hash(app,'dm',target)
+    if(peer!==p.dm)extra=peer
+    else role=p.role
   }else{
     if(!p.group||hash(app,'group',target)!==p.group.peer) return
     const sender=hash(app,'group-label',String(p.group.origin),actor)
     role=p.group.members.find(m=>m.member===sender)?.role
-    if(!role) return
+    if(!role)extra=sender
     if(frame.t==='GROUP_MESSAGE_CREATE'){
       if(!p.group.byName)return
       const question=addressedByName(text)
@@ -69,7 +71,10 @@ function incoming(p,frame){
   if(/YZ2-|[DG]-[0-9a-f]{12}/i.test(text))return
   const macOnly=!!d.message_reference||!!d.msg_elements?.length||/L-[0-9a-f]{12}|[<>{}@]|https?:|www\.|[\r\n]/i.test(text)
   if(macOnly&&!p.auto)return
-  return {id:d.id,group,target,role,text,quiet,macOnly,attachment:!!d.attachments?.length,
+  if(extra&&(!p.memory||!p.auto||!p.group))return
+  const proof=/[PW]-[a-f0-9]{20}/i.test(text)
+  const hello=!!extra&&text.length<=60&&!!introduction(clean(text))&&!d.attachments?.length&&!macOnly
+  return {id:d.id,group,target,role,text,quiet,macOnly,extra,hello,proof,attachment:!!d.attachments?.length,
     digest:hash(app,group,target,d.id),bucket:hash(app,group,target,actor)}
 }
 // Resolve explicit identity questions before fuzzy album search or the
@@ -143,6 +148,7 @@ export async function compose(env,msg,history=[],remember=()=>{}){
 }
 export async function deliver(env,p,msg,transport,sessions,revoked=()=>false,memory,tokens=new BotToken()){
   if(revoked())return 'denied'
+  if(msg.proof||msg.extra&&!msg.slot)return 'ignored'
   if(msg.macOnly&&(msg.quiet||!msg.text))return 'ignored'
   const history=sessions?.read(msg.bucket)??[]
   if(msg.quiet){
@@ -183,7 +189,7 @@ export async function handle(req,env,ctx,transport=fetch){
   const room=p?.auto&&env.HUB?env.HUB.getByName(hash('router',p.appId,p.route)):undefined
   // The 4.1.1 Mac installer checks this wire version before it can pair.
   if(req.method==='GET'&&url.pathname==='/health') return json({
-    service:'yazi-qq-standby',version:'4.1.1',...(paired?{devicePairing:true,release:'4.1.2'}:{}),
+    service:'yazi-qq-standby',version:'4.1.1',...(paired?{devicePairing:true,release:'4.2.0'}:{}),
     configured:!!p,automatic:!!room
   })
   if(p?.auto&&!room)return json({},503)
@@ -252,6 +258,9 @@ export async function handle(req,env,ctx,transport=fetch){
   if(frame?.op!==0) return ack()
   const msg=incoming(p,frame)
   if(!msg) return ack()
+  if(msg.extra){
+    if(!room||!await room.eligible(msg.group,msg.extra,msg.hello))return ack()
+  }
   const start=Date.now()
   const accepted=await env.RECEIPTS.prepare("INSERT OR IGNORE INTO receipts VALUES(?,?,?,'accepted')")
     .bind(msg.digest,msg.bucket,Date.now()).run()

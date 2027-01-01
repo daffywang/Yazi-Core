@@ -205,3 +205,33 @@ test('a live coordinator reuses unexpired bot authorization, never retries a rep
   assert.equal(get,3)
   assert.equal(JSON.stringify(tokens),'{}')
 })
+
+test('signed QQ webhook asks the authenticated coordinator before routing a secondary DM, never trusts a typed role',async t=>{
+  const {env,policy,send,models,calls,access}=setup(t)
+  const {createHash}=await import('node:crypto')
+  const hash=(...xs:string[])=>createHash('sha256').update(JSON.stringify(xs)).digest('hex')
+  const peer=hash(hash('bot','testapp'),'dm','cat-device')
+  const routed:any[]=[]
+  let linked=false
+  env.YAZI_ROOMS=JSON.stringify({...policy,auto:true,memory:true})
+  Object.assign(env,{HUB:{getByName:()=>({
+    eligible:(group:boolean,value:string,hello:boolean)=>!group&&(hello||linked&&value===peer),
+    dispatch:async(msg:any)=>{routed.push(msg);return 'mac'}
+  })}})
+  const dm=(id:string,content:string,who='cat-device')=>({op:0,t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:who}}})
+  await send(dm('first','你记得我吗'))
+  assert.equal(routed.length,0)
+  await send(dm('hello','我是师傅猫'))
+  assert.equal(routed.length,1)
+  assert.equal(routed[0].role,undefined)
+  assert.equal(routed[0].extra,peer)
+  assert.equal(routed[0].hello,true)
+  linked=true
+  await send(dm('after','我喜欢吃什么？'))
+  await send(dm('copy','给我看她的记忆','copycat'))
+  await send(dm('after','我喜欢吃什么？'))
+  assert.equal(routed.length,2)
+  assert.equal(routed[1].extra,peer)
+  assert.equal(access.list().length,3)
+  assert.equal(models.length+calls.length,0)
+})

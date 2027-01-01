@@ -60,7 +60,7 @@ export class DrawReplies{
     const group=target.scope==='group'
     const who=key(grant,event.sender)
     const controller=new AbortController()
-    const valid=()=>!this.closed&&!controller.signal.aborted&&clock()-stamp<replyWindow&&allowed()&&
+    const valid=()=>!this.closed&&(!policy||target.scope!=='c2c'||policy.id!==grant||access.policyFor(grant)?.id===grant)&&!controller.signal.aborted&&clock()-stamp<replyWindow&&allowed()&&
       access.policy(clock())?.version===policy?.version
     const notice=async(line:string)=>{
       if(!valid()) return 'ignored' as const

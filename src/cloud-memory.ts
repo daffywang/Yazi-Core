@@ -50,7 +50,7 @@ export class MemoryCloud{
     this.progress=new BackupProgress(db,app)
     // Only memory changes trigger compression; timing counters, ephemeral
     // messages, watches and graph updates must not churn the cloud archive.
-    for(const table of ['grants','friend_notes','friends','group_cast','note_privacy','sharing_denied','personal_notes','private_book','book_escrow','book_share']){
+    for(const table of ['grants','friend_notes','friends','group_cast','note_privacy','sharing_denied','personal_notes','private_book','book_escrow','book_share','linked_dm']){
       for(const op of ['insert','update','delete']) db.exec(`CREATE TRIGGER IF NOT EXISTS dirty_${table}_${op} AFTER ${op} ON ${table}
         BEGIN UPDATE memory_generation SET version=version+1 WHERE id=1; END;`)
     }

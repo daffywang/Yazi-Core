@@ -260,6 +260,10 @@ export class Friend{
     if(alias&&matches(alias.alias,name)) name=alias.role
     if(alias) return '我记得，你是'+alias.role+'。'+(alias.role===name?'Nie～':'已核对的身份会保留。')
     if(!explicit&&this.profile()?.paused) return '自动记忆已暂停，这次没有保存称呼。'
+    if(!this.group&&!alias&&this.db.prepare(`SELECT 1 FROM grants d JOIN grants g ON g.app=d.app
+      JOIN circles x ON x.room=g.id JOIN group_cast c ON c.grant_id=g.id
+      WHERE d.id=? AND (c.role=? OR c.alias=? COLLATE NOCASE)`).get(this.scope[0],name,name))
+      return '这个身份需要原群账号确认。我先保留你自己的称呼。'
     const reserved=this.contacts().find(c=>c.role===name||matches(c.alias,name))
     if(reserved&&!alias){
       if(reserved.member) return '这个名字已有群友档案，我不会据此认人。请用自己的其他称呼。'

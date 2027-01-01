@@ -1,5 +1,6 @@
-const {records,art,online,digest}=JSON.parse(document.querySelector('#life-data').textContent)
+const {records,art,online,digest,visitor}=JSON.parse(document.querySelector('#life-data').textContent)
 art.forEach((uri,i)=>{art[i]=URL.createObjectURL(new Blob([Uint8Array.from(atob(uri.split(",")[1]),c=>c.charCodeAt(0))],{type:"image/png"}))})
+const myName=visitor||'蛤蟆子'
 const rows=records.map(r=>({id:r.memory_id,type:r.memory_type,title:r.title,event:r.event,people:r.participants,terms:r.keywords,source:r.source,evidence:r.source_evidence,spoken:r.spoken,cues:r.cues,time:r.relative_time,location:r.location,incident:r.incident_id,links:r.related_memory_ids}))
 const scenes=episodes(rows),stats=lifeStats(rows)
 const $=s=>document.querySelector(s),main=$('#main'),modal=$('#modal')
@@ -43,13 +44,13 @@ function home(){
  const today=new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})
  main.innerHTML=`<section class="hero"><div class="view">${horizon()}</div><div class="fade"></div>${pals()}
  <div class="copy"><div class="today">${icon('sun',17)} ${today}</div>
- <h1>Nie～ 蛤蟆子<span>！</span></h1>
+ <h1>Nie～ ${html(myName)}<span>！</span></h1>
  <p>${greeting}，今天想和我聊点什么呀？</p>
  <div class="ctas"><button class="primary" data-page="chat">${icon('chat')} 和鸭仔聊聊</button><button class="soft" data-do="random">${icon('shuffle',17)} 随便翻翻</button></div></div></section>
  <div class="sectionHead"><h2>我们的回忆 <small>${stats.scenes} 段</small></h2><div><button data-do="refresh" class="minor">${icon('shuffle',16)} 换一组</button><button data-page="book" class="minor">全部回忆 ${icon('next',16)}</button></div></div>
  <div class="grid" id="featured">${featured()||'<p>还没有已确认的经历。</p>'}</div>
  <div class="sectionHead"><h2>我们仨</h2><button class="minor" data-page="group">认识大家 ${icon('next',16)}</button></div>${trio()}
- <footer>鸭仔小屋 &nbsp; · &nbsp; v4.1 &nbsp; · &nbsp; ${online?'本机空间':'离线珍藏版'}</footer>`
+ <footer>鸭仔小屋 &nbsp; · &nbsp; v4.2 &nbsp; · &nbsp; ${online?'本机空间':'离线珍藏版'}</footer>`
 }
 function library(){
  main.innerHTML=`<section class="library">${lead('回忆相册')}<p class="sub">${stats.total} 条确认记录 · ${stats.scenes} 段经历与故事</p>
@@ -86,7 +87,7 @@ function details(id){
  <div class="line"><span class="meta">${[labels[r.type],r.location,r.time].filter(Boolean).map(html).join(' · ')}</span>${fav(r)}</div>
  <h2>${html(r.title)}</h2><p>${html(r.event)}</p><div class="tags">${r.people.map(p=>`<button data-search="${html(p)}">${html(p)}</button>`).join('')}</div>
  <div class="source">来源 · ${html(r.source)}</div><button class="primary" data-talk="${r.id}">${icon('chat')} 和鸭仔聊这件事</button>
- ${online&&isScene(r)?'<button class="soft" data-share="'+r.id+'">群聊回忆权限</button>':''}
+ ${online&&!visitor&&isScene(r)?'<button class="soft" data-share="'+r.id+'">群聊回忆权限</button>':''}
  ${parts.length?'<h3>同一事件的其他片段</h3>'+parts.map(link).join(''):''}
  ${refs.length?'<h3>还记得吗</h3>'+refs.map(link).join(''):''}</div>`)
 }
@@ -116,8 +117,8 @@ async function ask(question,picked){
  const q=question.trim().replace(/[。？！?!～~]/g,'')
  let match=picked?{id:picked.id,text:voiceLine(picked)}:recallLife(rows,question,focus)
  const known=/^(?:你好|嗨|在吗|在不在|鸭仔你好|你好鸭仔|鸭仔|早安|晚安|nie)$/i.test(q)
- if(known)turn.reply=q==='晚安'?'晚安，蛤蟆子。明天再聊呀，Nie～':'我在呀，蛤蟆子。今天过得怎么样？'
- else if(/^(我是谁|你知道我是谁吗|你认识我吗|你记得我是谁吗)$/.test(q))turn.reply='这本相册是给蛤蟆子的呀。你是我从小一起长大的好朋友。'
+ if(known)turn.reply=q==='晚安'?'晚安，'+myName+'。明天再聊呀，Nie～':'我在呀，'+myName+'。今天过得怎么样？'
+ else if(!online&&/^(我是谁|你知道我是谁吗|你认识我吗|你记得我是谁吗)$/.test(q))turn.reply='这本相册是给蛤蟆子的呀。你是我从小一起长大的好朋友。'
  else if(/^(你是谁|你叫什么|你叫什么名字)$/.test(q))turn.reply='我叫鸭仔，蛤蟆子是我的发小，师傅猫也是我的好朋友。'
  else if(online&&!picked){
    match=undefined
@@ -188,14 +189,14 @@ document.addEventListener('click',e=>{
  switch(d.do){
   case 'close':return modal.close()
   case 'refresh':spin=(spin+3)%Math.max(scenes.length,1);$('#featured').innerHTML=featured();break
-  case 'random':if(scenes.length)details(selectRandom().id);break
-  case 'randomChat':if(scenes.length)ask('讲一件以前的事吧。',selectRandom());break
+  case 'random':if(scenes.length)details(selectRandom().id);else toast('还没有可见的相册故事，先来聊聊吧。');break
+  case 'randomChat':if(scenes.length)ask('讲一件以前的事吧。',selectRandom());else toast('还没有可见的相册故事。');break
   case 'search':go('book');$('#query').focus();break
   case 'reset':topic='全部';query='';show=0;library();break
   case 'more':show+=12;results();break
   case 'empty':popup('<div class="inside"><h2>清空这次对话？</h2><p>回忆相册和收藏都会保留。</p><button class="primary" data-do="confirm">清空本页聊天</button></div>');break
   case 'confirm':serial++;lines.length=0;focus='';waiting=false;modal.close();log();break
-  case 'privacy':popup(`<div class="inside privacy">${head(0)}<h2>鸭仔小屋 v4.1</h2><p>${online?'本机版与本人 QQ 共享自动记忆，开启备份会将加密相册同步到 Cloudflare。启用云端接管后，备用服务可检索精简副本。单条经历可授权群聊回忆，群内回复所有成员可见。':'离线版不连接网络。这个文件含有私人相册全文，请妥善保存，别把它发到公开网站。'}</p><p>相册有 ${stats.total} 条确认记录。${stats.real} 条亲历和 ${stats.canon} 条定稿故事合并同一事件后，共有 ${stats.scenes} 段。插画用于标记场景，并非留存的原始照片。</p><p>当前页面不保存聊天记录。收藏在此浏览器中仅保存条目编号。</p><button class="soft" data-filter="收藏" data-do="pins">我的收藏 · ${favorites.size}</button></div>`);break
+  case 'privacy':popup(`<div class="inside privacy">${head(0)}<h2>鸭仔小屋 v4.2</h2><p>${online?'本机版与本人 QQ 共享自动记忆，开启备份会将加密相册同步到 Cloudflare。启用云端接管后，备用服务可检索精简副本。单条经历可授权群聊回忆，群内回复所有成员可见。':'离线版不连接网络。这个文件含有私人相册全文，请妥善保存，别把它发到公开网站。'}</p><p>相册有 ${stats.total} 条确认记录。${stats.real} 条亲历和 ${stats.canon} 条定稿故事合并同一事件后，共有 ${stats.scenes} 段。插画用于标记场景，并非留存的原始照片。</p><p>当前页面不保存聊天记录。收藏在此浏览器中仅保存条目编号。</p><button class="soft" data-filter="收藏" data-do="pins">我的收藏 · ${favorites.size}</button></div>`);break
  }
 })
 modal.addEventListener('click',e=>{if(e.target===modal&&e.clientX<modal.getBoundingClientRect().left||e.target===modal&&e.clientX>modal.getBoundingClientRect().right)modal.close()})

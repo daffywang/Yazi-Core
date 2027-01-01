@@ -74,10 +74,21 @@ export class QQCoordinator extends DurableObject {
   }
   webSocketClose(ws){this.dispatches.closed(ws)}
   webSocketError(ws){this.dispatches.closed(ws)}
+  async eligible(group,peer,hello){
+    return !!this.memory?.route(group,peer,hello)
+  }
   async dispatch(msg,packet){
     if(!this.policy||!this.sessions)return 'denied'
     return this.dispatches.serial(msg.bucket,async()=>{
       if(await this.ctx.storage.get('revoked'))return 'denied'
+      if(msg.extra){
+        const target=this.memory?.route(msg.group,msg.extra,msg.hello)
+        if(!target)return 'denied'
+        if(target==='cat'){
+          msg.slot='dm:'+msg.extra
+          msg.role='师傅猫'
+        }
+      }
       const mac=this.ctx.getWebSockets('mac').find(ws=>ws.readyState===1)
       const result=await this.dispatches.offer(mac,packet)
       if(result==='denied'){await this.revoke();return 'denied'}

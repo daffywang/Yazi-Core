@@ -153,6 +153,15 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       }
       const skip=(why:Reason)=>{trace(why);return 'ignored' as const}
       if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>messageAgeMs)return skip('stale')
+      if(access&&(!grant||stamp>=Math.floor(grant.created/1000)*1000)&&!data.attachments?.length&&!data.message_reference&&!data.msg_elements?.length&&
+          (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((x:any)=>x?.is_you===true))&&!data.author?.is_bot){
+        const answer=access.identify(kind,id,event.sender,text,event.id,now)
+        if(answer){
+          try{await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer);return 'sent'}
+          catch{return 'unknown'}
+        }
+      }
+      if(/[PW]-[a-f0-9]{20}/i.test(text))return 'ignored'
       if(!grant){
         if(group&&eventType!=='GROUP_AT_MESSAGE_CREATE'&&
           !(Array.isArray(data.mentions)&&data.mentions.some((m:any)=>m?.is_you===true))) return 'ignored'
@@ -280,7 +289,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           peers.set(grant.id,peer)
         }
         // Snapshot permission at receipt. A queued message cannot inherit a later grant.
-        const policy=!localTurn&&access&&(gpt||drawing)?access.policy(now):undefined
+        const policy=!localTurn&&access&&(gpt||drawing)?access.policyFor(grant.id,now):undefined
         // Held lines and inline handovers both need the durable event claim.
         // A held line alone never invokes a model or creates an automatic note.
         const accepting=initial?.waiting&&plain&&!blocked&&!plan&&!drawing&&!archive&&!localTurn&&
@@ -344,7 +353,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         }:undefined
         let forwarded=false
         const reserve=(service:'gpt'|'search',step?:'summary')=>{
-          if(!policy||closed||!selected()||verified!==friend?.verifiedRole()||clock()-stamp>messageAgeMs||directory.policy(clock())?.version!==policy.version)
+          if(!policy||closed||!selected()||dm&&directory.policyFor(grant.id)?.id!==grant.id||verified!==friend?.verifiedRole()||clock()-stamp>messageAgeMs||directory.policy(clock())?.version!==policy.version)
             return '消息已过期或授权已变更，未调用 GPT。'
           const message=step?'summary:'+grant.id+':'+event.id:dm?event.id:'group:'+grant.id+':'+event.id
           if(!directory.reserveGPT(grant.id,policy.version,message,clock(),service))
@@ -413,7 +422,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
             explain('revised')
             throw Error('listening content changed')
           }
-          if(forwarded&&(directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole())){
+          if(forwarded&&(dm&&directory.policyFor(grant.id)?.id!==grant.id||directory.policy(clock())?.version!==policy?.version||verified!==friend?.verifiedRole())){
             explain('changed')
             throw Error('GPT permission changed')
           }

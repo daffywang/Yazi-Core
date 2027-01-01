@@ -54,7 +54,7 @@ function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',lo
     pauseModel=()=>{started.resolve();return resume.promise}
     return {started:started.promise,resume:resume.resolve}
   }
-  return {admin,post,pin,ticket,link,sent,cloud,inputs,delayModel,failNext:()=>{fail=true},advance:(ms:number)=>{now+=ms},
+  return {admin,post,pin,ticket,link,sent,cloud,inputs,delayModel,failNext:()=>{fail=true},syncTime:()=>{now=Date.now()},advance:(ms:number)=>{now+=ms},
     restart(){hub.close();access.close();access=new Directory(db,'bot');hub=launch()}}
 }
 
@@ -1637,4 +1637,120 @@ test('v4 the private book is scoped to the initial verified link and never hande
   await b.link()
   assert.equal(b.admin.life(),undefined)
   assert.doesNotMatch(await b.post('owner',ask),/蓝风铃/)
+})
+
+test('circle: a name proposes a link, a verified group speaker proves it, both DMs share one persona but not private facts',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  await b.post('a','鸭仔，我喜欢芒果')
+  await b.post('owner','我喜欢蓝莓')
+  const line=await b.post('second','我是师傅猫')
+  assert.match(line,/确认是我 P-/)
+  const verify=line.split('\n').at(-1)!
+  assert.match(await b.post('b',verify),/没有关联/)
+  assert.equal(b.admin.roster().linked('师傅猫'),undefined)
+  assert.match(await b.post('a',verify),/认出来啦，师傅猫/)
+  assert.match(await b.post('a',verify),/没有关联/)
+  assert.equal(b.admin.roster().linked('师傅猫'),3)
+  assert.equal(b.admin.policyFor(3)?.id,3)
+  assert.equal(b.admin.policy()?.id,1)
+  assert.match(await b.post('second','我是谁'),/师傅猫/)
+  assert.match(await b.post('second','我喜欢什么？'),/芒果/)
+  await b.post('second','我喜欢草莓')
+  b.restart()
+  const calls=b.cloud.length
+  await b.post('second','介绍一下太阳系')
+  assert.equal(b.cloud.length,calls+1)
+  assert.match(await b.post('second','我的自动记忆'),/草莓/)
+  assert.doesNotMatch(await b.post('owner','我的自动记忆'),/草莓/)
+  const snapshot=b.admin.workingCopy()
+  const cat=snapshot.slots.find(x=>x.slot.startsWith('dm:'))!
+  assert.equal(cat.slot,'dm:'+snapshot.routes?.cat)
+  assert.match(JSON.stringify(cat.notes),/草莓/)
+  assert.doesNotMatch(JSON.stringify(cat),/蓝莓/)
+  const code=b.admin.startWeb()
+  b.syncTime()
+  assert.equal(b.admin.webBook(code),undefined)
+  assert.match(await b.post('second','确认网页 '+code),/已确认/)
+  assert.match(await b.post('owner','确认网页 '+code),/过期/)
+  const book=b.admin.webBook(code)!
+  assert.equal(book.name,'师傅猫')
+  const web=b.admin.webMemory(book.key,code)
+  assert.match(web('我是谁').answer!,/师傅猫/)
+  assert.match(web('我的自动记忆').answer!,/草莓/)
+  web('我喜欢红豆冰').commit!()
+  assert.match(await b.post('second','我的自动记忆'),/红豆冰/)
+  assert.doesNotMatch(await b.post('owner','我的自动记忆'),/草莓|红豆冰/)
+  assert.match(await b.post('second','取消关联'),/已取消/)
+  assert.equal(b.admin.webBook(code),undefined)
+  assert.throws(()=>web('我的自动记忆'),/life-link/)
+  assert.equal(b.admin.workingCopy().routes?.cat,undefined)
+  assert.notEqual(b.admin.policyFor(3)?.id,3)
+})
+
+test('circle: previously unseen DM gets no grant until the matching group account confirms a fresh code',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  const start=Date.now()
+  const first=b.admin.identify('dm','new-cat','new-cat','我是师傅猫','event',start)!
+  assert.equal(b.admin.lookup('dm','new-cat'),undefined)
+  assert.equal(b.admin.identify('dm','new-cat','new-cat','我是师傅猫','event',start),undefined)
+  assert.match(b.admin.identify('group','room','a',first.split('\n').at(-1)!,'x',start+610000)!,/没有关联/)
+  const second=b.admin.identify('dm','new-cat','new-cat','我是师傅猫','event2',start+610000)!
+  assert.match(b.admin.identify('group','room','a',second.split('\n').at(-1)!,'y',start+611000)!,/认出来/)
+  const id=b.admin.lookup('dm','new-cat')!.id
+  assert.equal(b.admin.friend(id,'new-cat',false).verifiedRole(),'师傅猫')
+  assert.equal(b.admin.identify('dm','copy','copy','我是师傅猫','copy',start+620000),undefined)
+  assert.equal(b.admin.lookup('dm','copy'),undefined)
+})
+
+test('circle: new group friends can prove the same name in a DM without inheriting the private album or GPT grant',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  await b.post('c','鸭仔，我叫小林',{},true)
+  await b.post('c','鸭仔，我喜欢西瓜',{},true)
+  const code=await b.post('second','我是小林')
+  assert.match(code,/确认是我/)
+  assert.match(await b.post('c',code.split('\n').at(-1)!,{},true),/认出来啦，小林/)
+  assert.notEqual(b.admin.policyFor(3)?.id,3)
+  assert.match(await b.post('second','我喜欢什么？'),/西瓜/)
+  assert.equal(b.admin.friend(3,'second',false).verifiedRole(),undefined)
+})
+
+test('the companion web chat starts empty, uses the confirmed DM and expires immediately on unlink',async t=>{
+  const {serveBook}=await import('../src/lifetime-web.ts')
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  const verify=(await b.post('second','我是师傅猫')).split('\n').at(-1)!
+  await b.post('a',verify)
+  await b.post('owner','我喜欢蓝莓')
+  await b.post('second','我喜欢草莓')
+  const code=b.admin.startWeb()
+  b.syncTime()
+  await b.post('second','确认网页 '+code)
+  const book=b.admin.webBook(code)!
+  assert.deepEqual(book.rows,[])
+  const session=await serveBook(book,()=>b.admin.webBook(code)?.key,[],async()=> '好呀',b.admin.webMemory(book.key,code))
+  t.after(()=>session.server.close())
+  const post=(path:string,data:unknown={})=>fetch(session.origin+path,{method:'POST',headers:{
+    Origin:session.origin,'X-Yazi-Session':session.url.split('#')[1]
+  },body:JSON.stringify(data)})
+  const html=await (await post('/book')).text()
+  assert.match(html,/"visitor":"师傅猫"/)
+  assert.doesNotMatch(html,/蓝莓/)
+  const answer=await (await post('/chat',{question:'我的自动记忆',history:[]})).json()
+  assert.match(answer.reply,/草莓/)
+  assert.doesNotMatch(answer.reply,/蓝莓/)
+  assert.equal((await post('/share',{id:'not-mine',allow:true})).status,403)
+  await b.post('second','取消关联')
+  assert.equal((await post('/book')).status,403)
+  assert.equal((await post('/chat',{question:'我的自动记忆',history:[]})).status,403)
 })

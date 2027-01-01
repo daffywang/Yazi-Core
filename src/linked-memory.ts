@@ -40,7 +40,8 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
   const current=()=>db.prepare(`SELECT l.* FROM linked_dm l
     JOIN group_cast c ON c.grant_id=l.room AND c.role=l.role AND c.member=l.member
     JOIN grants a ON a.id=l.dm AND a.kind='dm' JOIN grants b ON b.id=l.room AND b.kind='group' AND b.app=a.app
-    WHERE l.ticket IS NULL AND ${group?'l.room=? AND l.member=?':'l.dm=? AND l.sender=?'}`).get(id,actor) as Link|undefined
+    WHERE l.ticket IS NULL AND ${group?'l.room=? AND l.member=?':'l.dm=? AND l.sender=?'}`).get(id,actor) as Link|undefined??db.prepare(`SELECT h.room,h.member,h.dm,h.sender,0 AS share,f.name AS role
+    FROM guests h JOIN friends f ON f.grant_id=h.room AND f.member=h.member WHERE f.name IS NOT NULL AND ${group?'h.room=? AND h.member=?':'h.dm=? AND h.sender=?'}`).get(id,actor) as Link|undefined
   function command(line:string,now:number){
     db.prepare('DELETE FROM linked_dm WHERE ticket IS NOT NULL AND issued<?').run(now-lifetime)
     const link=current()
@@ -56,6 +57,7 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
       return '已认出你是'+current()!.role+'。私聊和群聊已关联。'
     }
     if(line==='取消关联'||line==='解除私聊关联'){
+      db.prepare('DELETE FROM guests WHERE dm=? AND sender=?').run(id,actor)
       db.prepare('DELETE FROM linked_dm WHERE dm=? AND sender=?').run(id,actor)
       return '已取消本窗口的私聊关联。群里的固定身份保留。'
     }
@@ -66,6 +68,7 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
       return '最近一条自动记忆已设为仅私聊使用。'
     }
     if(line==='群聊保密'||line==='允许分享偏好'){
+      if(db.prepare('SELECT 1 FROM guests WHERE dm=?').get(id))return '这段私聊仅供你自己回忆。'
       if(!link) return '本私聊尚未关联群身份，没有可分享的偏好。'
       const share=Number(line==='允许分享偏好')
       db.prepare('UPDATE linked_dm SET share=? WHERE dm=? AND sender=?').run(share,id,actor)

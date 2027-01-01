@@ -1,3 +1,4 @@
+import {circle,initPeople,greet,confirmPerson,people,guests,startWeb,confirmWeb,webPerson} from './people.ts'
 import {initContinuity, projection, applyChanges, type Delta} from './continuity.ts'
 import {owner,shareScene,sharedScenes,initBook,installBook,operatorBook,type Book} from './lifetime-store.ts'
 import { VoiceTurns } from './voice.ts'
@@ -106,16 +107,54 @@ export class Directory {
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN drawing INTEGER NOT NULL DEFAULT 0')
     initFriends(this.db)
     initBook(this.db)
+    initPeople(this.db)
     initContinuity(this.db)
     this.personal=new Personal(this.db,this.app)
     this.cloud=new MemoryCloud(this.db,this.app)
     this.db.exec('COMMIT')
   }
+  enableCircle(){
+    const group=this.policy()?.groupId
+    if(!group||!people(this.db,group).some(x=>x.dm===this.policy()?.id&&x.role==='蛤蟆子'))
+      throw Error('handoff-link')
+    this.db.prepare('INSERT OR IGNORE INTO circles VALUES(?)').run(group)
+  }
+  circle(){return circle(this.db,this.app)}
+  policyFor(id:number,now=Date.now()){
+    const p=this.policy(now)
+    if(!p||id===p.id||id===p.groupId)return p
+    if(p.groupId&&this.circle()===p.groupId){
+      const who=people(this.db,p.groupId).find(w=>w.dm===id&&w.role==='师傅猫')
+      if(who)return {...p,id,since:Math.max(p.since,who.issued)}
+    }
+    return p
+  }
+  identify(kind:Kind,peer:string,actor:string,text:string,event:string,now:number){
+    const room=this.circle()
+    if(!room)return
+    const dm=this.lookup(kind,peer)
+    if(kind==='dm'&&/^确认网页\s+W-[a-f0-9]{20}$/.test(text)&&dm)
+      return confirmWeb(this.db,this.app,dm.id,text.slice(-22),now)
+    if(kind==='dm'&&text.length<=60)return greet(this.db,this.app,actor,text,event,now)
+    if(kind==='group'&&dm?.id===room&&/^(?:小?鸭仔[\s，,！!：:]*)?确认是我\s+P-[a-f0-9]{20}$/.test(text)){
+      const origin=this.db.prepare('SELECT origin FROM memory_origin WHERE grant_id=?').get(room)?.origin??room
+      return confirmPerson(this.db,this.app,room,hash(this.app,'group-label',String(origin),actor),text.slice(-22),now)
+    }
+  }
+  startWeb(){return startWeb(this.db,this.app,Date.now())}
+  private person(code:string){return webPerson(this.db,this.app,code,Date.now())}
+  webBook(code:string){
+    const p=this.person(code)
+    if(!p)return
+    const rows=p.owner?this.life()?.rows??[]:p.name==='师傅猫'?sharedScenes(this.db,p.room):[]
+    return {key:hash(code,String(p.dm),p.sender,p.name,JSON.stringify(rows)),rows,name:p.name}
+  }
   installLife(book:Book,replace=false){return installBook(this.db,this.app,book,replace)}
-  webMemory(key:string){
+  webMemory(key:string,code?:string){
+    const valid=()=>code?this.webBook(code)?.key===key:this.life()?.key===key
     const sync=(question:string)=>{
-      const o=owner(this.db,this.app)
-      if(!o||this.life()?.key!==key)throw Error('life-link')
+      const o=code?this.person(code):owner(this.db,this.app)
+      if(!o||!valid())throw Error('life-link')
       const friend=new Friend(this.db,Number(o.dm),String(o.sender),false,this.voice)
       const now=Date.now(),event='web-'+randomBytes(16).toString('hex')
       const plan=friend.plan(question,event,now)
@@ -130,14 +169,15 @@ export class Directory {
       const hints=friend.hints(question)
       const revision=friend.revision()
       return {hints,commit:()=>{
-        if(this.life()?.key!==key)throw Error('life-link')
+        if(!valid())throw Error('life-link')
         friend.observe(question,event,now,revision)
       }}
     }
     return Object.assign(sync,{share:(id:string,allow?:boolean)=>{
+      if(code)throw Error('life-link')
       if(allow!==undefined)shareScene(this.db,this.app,key,id,allow)
-      const o=owner(this.db,this.app)
-      if(!o||this.life()?.key!==key)throw Error('life-link')
+      const o=code?this.person(code):owner(this.db,this.app)
+      if(!o||!valid())throw Error('life-link')
       return sharedScenes(this.db,Number(o.room)).some(row=>row.id===id)
     }})
   }
@@ -332,7 +372,8 @@ export class Directory {
   relayGeneration(){
     const version=this.db.prepare('SELECT version FROM memory_generation WHERE id=1').get()!.version
     const focus=this.db.prepare('SELECT max(at) AS recent FROM book_focus').get()!.recent
-    return version+'-'+focus
+    const room=this.circle()
+    return version+'-'+focus+(room?'-'+hash(JSON.stringify([people(this.db,room),guests(this.db,room)])):'')
   }
   relayDigest(){return this.db.prepare('SELECT digest FROM qq_relay WHERE app=?').get(this.app)?.digest as string|undefined}
   relayed(){return !!this.relayDigest()}
@@ -362,6 +403,11 @@ export class Directory {
   }
   // Unlimited mode still counts usage and rejects duplicate and unauthorized requests.
   reserveGPT(id:number,version:number,message:string,now:number,service:'gpt'|'search'='gpt'){
+    const main=this.policy(now),p=this.policyFor(id,now)
+    if(!main||!p||p.version!==version||id!==p.id&&id!==p.groupId)return false
+    const guest=id!==main.id&&id!==main.groupId
+    const auth=guest?main.id:id
+    if(guest)message='linked:'+id+':'+message
     const cutoff=now-86400000
     const bucket=service==='gpt'?this.app:hash(this.app,'search')
     this.db.prepare('DELETE FROM gpt_calls WHERE app=? AND at<=?').run(bucket,cutoff)
@@ -369,7 +415,7 @@ export class Directory {
       SELECT ?,?,? FROM gpt_policy WHERE app=? AND (grant_id=? OR group_id=?) AND version=?
       AND (?='gpt' OR search=1)
       AND (unlimited=1 OR cap>(SELECT count(*) FROM gpt_calls WHERE app=? AND at>?))`)
-      .run(bucket,hash(this.app,service,message),now,this.app,id,id,version,service,bucket,cutoff).changes
+      .run(bucket,hash(this.app,service,message),now,this.app,auth,auth,version,service,bucket,cutoff).changes
   }
   clear(){
     // Removing pairings must not let a later fresh install overwrite a backup.
