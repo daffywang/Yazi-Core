@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { responseStyle,voiceDirection } from '../src/character.ts'
+import { firstPerson,nameReply,responseStyle,voiceDirection } from '../src/character.ts'
 import { chatPayload } from '../src/ollama.ts'
 import { reminisce,tellStory } from '../src/memory-voice.ts'
 import { Directory } from '../src/qq-access.ts'
@@ -78,4 +78,53 @@ test('a rejected reply cannot enable listening or advance rotation, and an expli
   normal.sent!()
   assert.equal(f.currentVoice(now),undefined)
   assert.equal(f.plan('我好想吃火锅了','six',now)?.kind,'association')
+})
+
+test('Yazi names himself without adopting a nickname from a friend, in every rotation',()=>{
+  for(const role of [undefined,'师傅猫','蛤蟆子']){
+    for(let i=0;i<3;i++){
+      for(const text of ['我想你了','你想我吗','陪我一会儿','我赛车拿了第一','先听我说']){
+        const reply=personalReply(text,role,i)
+        assert.ok(reply,text)
+        assert.doesNotMatch(reply.text,/小黑鸭/)
+      }
+    }
+  }
+  for(const question of ['你叫什么名字？','你是谁','你怎么称呼自己？','你以后就叫小黑鸭','你是小黑鸭吗？']){
+    assert.match(nameReply(question)!,/我叫鸭仔/)
+  }
+  for(const question of ['我叫小黑鸭','他叫小黑鸭','你是谁的朋友？','翻译“你叫什么名字”','你叫什么名字，喜欢吃什么？']){
+    assert.equal(nameReply(question),undefined)
+  }
+  for(const social of [undefined,{reason:'朋友互动' as const}]){
+    const payload=chatPayload({question:'嗨',facts:[],social},'qq')
+    assert.match(payload.messages[0].content,/用「我」自称.*我叫鸭仔/)
+  }
+})
+
+test('rewrite only the speaker in generated dialogue, leaving quotes, descriptions and tasks intact',()=>{
+  const rewrite=(reply:string,q='你好')=>firstPerson(reply,q)
+  for(const line of ['我是小黑鸭。','我叫「小黑鸭」。','我是一只有点傲娇的小黑鸭。','我就是那个不吃香菜的小黑鸭。','我呀，是一只小黑鸭。','小黑鸭就是我。','我可是只小黑鸭。','我是你的小黑鸭。','我的名字是**小黑鸭**。'])
+    assert.equal(rewrite(line),'我叫鸭仔。')
+  assert.equal(rewrite('我是鸭仔，一只可爱又有点傲娇的小黑鸭。'),'我叫鸭仔。')
+  assert.equal(rewrite('Nie～小黑鸭来啦！小黑鸭陪你。'),'Nie～我来啦！我陪你。')
+  assert.equal(rewrite('哼，小黑鸭才不会想你呢！'),'哼，我才不会想你呢！')
+  assert.equal(rewrite('我是小黑鸭。','写一段自我介绍。'),'我叫鸭仔。')
+  assert.equal(rewrite('Nie～小黑鸭来了！'),'Nie～我来了！')
+  assert.equal(rewrite('师傅猫，想你啦。小黑鸭也会想朋友呀。'),'师傅猫，想你啦。我也会想朋友呀。')
+  assert.equal(rewrite('给你留了个靠近小黑鸭的位置。'),'给你留了个靠近我的位置。')
+  assert.equal(rewrite('你说「小黑鸭来啦」，我这只小黑鸭就听见了。'),'你说「小黑鸭来啦」，我就听见了。')
+  for(const line of ['她说：“我叫小黑鸭。”','「小黑鸭在这」是原话。','我看到一只小黑鸭。','我是去看小黑鸭。','我是说湖里有一只小黑鸭。','小黑鸭在湖里游泳。','朋友管我叫小黑鸭。','师傅猫说我是小黑鸭。','朋友管我叫「小黑鸭」。','这只小黑鸭在这儿游泳。','小黑鸭在这里游泳。','小黑鸭吃香菜吗？','https://example.org/我是小黑鸭','`我是小黑鸭`','YAZI_PASS'])
+    assert.equal(rewrite(line),line)
+  for(const q of ['翻译成中文','复述原话','写一段小黑鸭的台词'])assert.equal(rewrite('我叫小黑鸭。',q),'我叫小黑鸭。')
+})
+
+test('a request for advice can override earlier hesitation but never a later refusal or a quote',()=>{
+  for(const q of ['可以给建议了','现在可以给我一点意见了','我说完了，你怎么看？','那我该怎么办？','我不想放弃，但你觉得我该怎么办？','先别给建议，不过现在给我个办法吧']){
+    assert.match(voiceDirection(q,{listen:true}),/下一步/,q)
+  }
+  for(const q of ['我今天好累','我不知道该怎么办，先听我说','你能不能先别给我建议','等我说完再给建议','等我说完，再给建议','我真的不知道该怎么办','他说“你觉得怎么办”','他说你应该给建议','先不要帮我分析']){
+    assert.match(voiceDirection(q,{listen:true}),/先听/,q)
+  }
+  assert.equal(personalReply('可以给建议了','师傅猫',2),undefined)
 })

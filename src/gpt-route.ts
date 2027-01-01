@@ -1,7 +1,7 @@
 import { wantsMore } from './dialogue.ts'
 import { sensitive } from './sensitive.ts'
 import { gptModel } from './openclaw-gpt.ts'
-import { visionPrompt } from './character.ts'
+import { firstPerson, visionPrompt } from './character.ts'
 import { pageRequest } from './web.ts'
 import { randomUUID } from 'node:crypto'
 import type { GPTMode } from './qq-access.ts'
@@ -109,7 +109,7 @@ export class GPTRouter {
       try{
         const result=await cloud.ask(visionPrompt+'\n'+question,photo)
         if('notice' in result) return result.notice
-        const reply=plainAnswer(result.answer)
+        const reply=firstPerson(plainAnswer(result.answer),question)
         if(auto) this.recent={version:cloud.version,at:now,question:question.slice(0,500),
           reply:sensitive.test(reply)?'':reply.slice(0,500),live:false,photo:true}
         return reply.slice(0,1800)
@@ -183,7 +183,7 @@ export class GPTRouter {
         result=await cloud.ask(searchPrompt(question,sources),undefined,'summary')
       }
       if('notice' in result) return sources?withSources(result.notice,sources):result.notice
-      const plain=plainAnswer(result.answer)
+      const plain=firstPerson(plainAnswer(result.answer),question)
       if(plain==='YAZI_NEEDS_WEB') return sources?withSources('',sources):'暂时没有可核实的资料。'
       const answer=sources?withSources(plain,sources):live?lookupAnswer(plain,route):plain
       // Keep the subject through consecutive follow-ups without nesting prompts,

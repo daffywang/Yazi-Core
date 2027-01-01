@@ -1,3 +1,4 @@
+import { nameReply } from './character.ts'
 import {episode,uncertain,trimReaction,explanation} from './episode.ts'
 import { sensitive } from './gpt-route.ts'
 
@@ -81,6 +82,8 @@ function simpleEvent(line:string):Detail|undefined{
 }
 
 export function duckReply(line:string){
+  const name=nameReply(line)
+  if(name)return name
   const s=line.replace(/[呢嘛吗啊呀吧啦？?！!~～。 ]+$/,'').replace(/菜么$/,'菜')
   if(/^(?:那)?你(?:最|有什么|有|平时|特别)?(?:讨厌|不爱|不喜欢|不吃|不想)(?:吃)?(?:什么|啥)(?:菜|东西|食物)?$|^你(?:有)?(?:什么|啥)?忌口(?:的)?$/.test(s)||
     /^(?:那)?你(?:到底|真的|也|还|最)?(?:是不是|会不会|要不要|能不能|喜不喜欢|爱不爱|吃不吃|想不想|可不可以|对|觉得)?(?:不)?(?:会|能|要|敢|想|爱|喜欢|讨厌|最讨厌|可以|接受)?(?:吃|加|放)?香菜(?:怎么样|过敏|怎么看)?$|^(?:吃不吃|吃|要不要|要|来点|加点|给你|我给你|我送你|帮你|给你加点|给你加|给你放点|给你放)(?:吃|加点|加|放点|放|来点|一点|点)?香菜$|^香菜你(?:要|爱吃|喜不喜欢|喜欢|吃不吃|吃)(?:吃)?$/.test(s))

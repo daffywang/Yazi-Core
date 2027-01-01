@@ -22,7 +22,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v3.0'
+const release='鸭仔 v3.1'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -392,7 +392,7 @@ async function main(){
         if(!policy.drawing) throw Error('draw disabled')
         const refs=sheets.load(cast)
         const scene=refs.length?'画一张鸭仔和蛤蟆子偷偷吃火锅，被师傅猫发现的四格漫画。':'一只原创黑色绒毛鸭仔，手捧小花，浅蓝背景。'
-        console.log('生图自测 · '+(refs.length?'三位角色合成一张参考图 · 火锅四格漫画':'无角色包 · 单只小黑鸭')+'。会占用一次生图用量，不会发到 QQ。')
+        console.log('生图自测 · '+(refs.length?'三位角色合成一张参考图 · 火锅四格漫画':'无角色包 · 鸭仔单人图')+'。会占用一次生图用量，不会发到 QQ。')
         try{
           const picture=await openClawArt()(artPrompt(scene,false,refs.length?cast:[]),undefined,AbortSignal.timeout(220000),refs)
           console.log('生图自测通过 · '+picture.ext+' · '+picture.bytes.length+' 字节 · 临时图片已清理。')

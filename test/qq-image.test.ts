@@ -11,7 +11,7 @@ import { openClawGPT } from '../src/openclaw-gpt.ts'
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
 const photo={url:'//multimedia.nt.qq.com.cn/download?opaque=fixture',content_type:'image/png',filename:'../../bad'}
-function fixture(t:any,fetchImage?:(url:string)=>Promise<ImageBytes>){
+function fixture(t:any,fetchImage?:(url:string)=>Promise<ImageBytes>,answer='【GPT】有一只黑色鸭仔'){
   const now=Date.now()
   const access=new Directory(':memory:','bot')
   for(const name of ['owner','visitor','room']){
@@ -27,7 +27,7 @@ function fixture(t:any,fetchImage?:(url:string)=>Promise<ImageBytes>){
       if(fetchImage) return fetchImage(url)
       return downloadQQImage(url,async()=>new Response(png))
     },
-    gpt:async(question,image)=>{calls.push({question,image});return '【GPT】有一只黑色鸭仔'},
+    gpt:async(question,image)=>{calls.push({question,image});return answer},
     lookup:async()=>{throw Error('no searches for attachments')},
     model:async()=> '本地',
     send:async(to,text)=>{sent.push({...to,text})}})
@@ -149,4 +149,15 @@ console.log(JSON.stringify({ok:true,capability:'model.run',transport:'local',pro
   rmSync(log)
   await assert.rejects(ask('FAIL',image))
   assert.equal(existsSync(readFileSync(log,'utf8')),false)
+})
+
+test('image answers distinguish self-introductions from ducks in a photo before the next follow-up',async t=>{
+  const {post,sent,calls}=fixture(t,undefined,'【GPT】我是小黑鸭。旁边有一只小黑鸭。')
+  for(const group of [false,true]){
+    const who=group?'cat':'owner'
+    await post('这是谁？',who,group)
+    assert.equal(sent.at(-1).text,'我叫鸭仔。旁边有一只小黑鸭。')
+    await post('那图里还有谁？',who,group,[])
+    assert.match(calls.at(-1)!.question,/上一答.*我叫鸭仔。旁边有一只小黑鸭。/)
+  }
 })

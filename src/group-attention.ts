@@ -49,7 +49,7 @@ export class GroupAttention {
   private recent=new Map<string,{at:number,revision:number,flight:boolean,called:boolean,replyId?:string}>()
 
   private latest?:string
-  select(event:Event,raw:any,now:number,stamp:number,revision:number,memberMode=false):Reason|undefined{
+  select(event:Event,raw:any,now:number,stamp:number,revision:number,memberMode=false,adviceHandover=false):Reason|undefined{
     const text=event.text.trim()
     const adjacent=this.latest===event.sender
     this.latest=event.sender
@@ -74,6 +74,7 @@ export class GroupAttention {
       this.recent.delete(event.sender)
       return
     }
+    if(memberMode&&adviceHandover)return adjacent?'followup':undefined
     if(memberMode&&adjacent&&currentReply(line))return 'followup'
     if(continuation.test(line)||elaboration.test(line)||(reference.test(line)&&(asks.test(line)||/呢[。！! ]*$/.test(line)))||
       (last.called&&(request.test(line)||asks.test(line)))||(last.flight&&flightDetail.test(line))) return 'followup'

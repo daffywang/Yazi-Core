@@ -9,7 +9,7 @@ import { qqEvent } from '../src/qq.ts'
 import { timingLine } from '../src/reply-timing.ts'
 import { dispatchEvent } from '@tencent-connect/qqbot-nodejs/protocol'
 
-function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。'){
+function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',local='我在呢'){
   const folder=mkdtempSync(join(tmpdir(),'yazi-bridge-'))
   const db=join(folder,'access.sqlite')
   let now=Date.now(),n=0
@@ -23,7 +23,7 @@ function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。'){
   const sent:string[]=[],cloud:string[]=[],inputs:string[]=[]
   let access=new Directory(db,'bot')
   const launch=()=>combined({app:'bot',access,path:join(folder,'core.sqlite'),clock:()=>now,pause:async()=>{},
-    model:async input=>{inputs.push(JSON.stringify(input));return '我在呢'},
+    model:async input=>{inputs.push(JSON.stringify(input));return local},
     gpt:async prompt=>{cloud.push(prompt);return answer(prompt)},
     send:async(_,line)=>{sent.push(line)}})
   let hub=launch()
@@ -837,4 +837,101 @@ test('listening suppresses unsolicited recollections and local hints without los
   assert.match(await b.post('owner','还记得大阪那次吗？'),/炸虾串/)
   b.restart()
   assert.match(await b.post('owner','好想再去大阪了'),/炸虾串/)
+})
+
+test('same name in both windows, including GPT and the next prompt, without renaming the speaker',async t=>{
+  const b=fixture(t,async()=> '【GPT】Nie～我是小黑鸭。小黑鸭想你啦！')
+  await b.pin()
+  await b.link()
+  assert.match(await b.post('owner','你叫什么名字？'),/我叫鸭仔/)
+  assert.match(await b.post('a','鸭仔，你是小黑鸭吗？'),/我叫鸭仔/)
+  assert.equal(b.cloud.length,0)
+  assert.equal(await b.post('b','鸭仔，能介绍一下自己吗？'),'Nie～我叫鸭仔。我想你啦！')
+  await b.post('b','鸭仔，然后呢？')
+  assert.match(b.cloud.at(-1)!,/上一答.*我叫鸭仔/)
+  assert.doesNotMatch(b.cloud.at(-1)!,/小黑鸭/)
+  assert.match(await b.post('owner','我是谁？'),/蛤蟆子/)
+})
+
+test('a listening handover uses only the last successful turn locally and returns to listening',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  await b.post('owner','先听我说')
+  assert.match(await b.post('owner','可以给建议了'),/哪件事/)
+  await b.post('owner','我今天排位赛没跑好，有点难过')
+  const before=b.cloud.length
+  await b.post('owner','现在可以给建议了')
+  assert.equal(b.cloud.length,before)
+  const input=JSON.parse(b.inputs.at(-1)!)
+  assert.ok(input.voice.listen)
+  assert.equal(input.history.length,1)
+  assert.match(input.history[0].question,/排位赛/)
+  assert.deepEqual(input.facts,[])
+  assert.equal(input.friend,undefined)
+  assert.match(await b.post('owner','那你怎么看？'),/哪件事/)
+  await b.post('owner','能再听我说会儿吗？')
+  assert.match(b.cloud.at(-1)!,/先听/)
+  assert.doesNotMatch(b.cloud.at(-1)!,/排位赛/)
+})
+
+test('listening turns stay per member and per window even when the DM is linked',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  await b.post('owner','先听我说')
+  await b.post('owner','我昨天练习发车不顺')
+  await b.post('a','鸭仔，先听我说')
+  await b.post('a','鸭仔，我今天写论文不太顺利')
+  await b.post('b','鸭仔，先听我说')
+  assert.match(await b.post('b','鸭仔，现在可以给建议了'),/哪件事/)
+  await b.post('b','鸭仔，我今天练习刹车点感觉很差')
+  assert.equal(await b.post('b','现在可以给建议了吗？'),'我在呢')
+  assert.match(b.inputs.at(-1)!,/刹车点/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/发车|论文/)
+  await b.post('a','鸭仔，你怎么看？')
+  assert.match(b.inputs.at(-1)!,/论文/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/刹车点|发车/)
+  await b.post('owner','那我该怎么办？')
+  assert.match(b.inputs.at(-1)!,/发车/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/刹车点|论文/)
+  assert.equal(b.cloud.length,0)
+})
+
+test('clear, a fresh listening request, or a private detail cannot seed a handover',async t=>{
+  const b=fixture(t)
+  for(const last of ['清空上下文','先听我说','我的密码很短']){
+    await b.post('owner','先听我说')
+    await b.post('owner','我这次比赛迟到了')
+    await b.post('owner',last)
+    assert.match(await b.post('owner','现在可以给建议了'),/哪件事/,last)
+  }
+  b.advance(600001)
+  await b.post('owner','现在可以给建议了')
+  assert.doesNotMatch(b.cloud.at(-1)!,/先听|密码|比赛/)
+})
+
+test('normalize local model replies before delivery and reuse, preserving the user’s own words',async t=>{
+  const b=fixture(t,undefined,'Nie～小黑鸭在呢！')
+  assert.equal(await b.post('owner','本地：朋友管你叫小黑鸭'),'Nie～我在呢！')
+  await b.post('owner','本地：刚刚说了什么')
+  const [first]=JSON.parse(b.inputs.at(-1)!).history
+  assert.equal(first.question,'朋友管你叫小黑鸭')
+  assert.equal(first.reply,'Nie～我在呢！')
+  assert.equal(await b.post('a','鸭仔，我今天有点累'),'Nie～我在呢！')
+  assert.equal(b.cloud.length,0)
+})
+
+test('a member may hand over a topic by name after an interruption, without speaking over another member',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.post('a','鸭仔，先听我说')
+  await b.post('a','鸭仔，我今天写论文不太顺利')
+  await b.post('b','鸭仔，我这周末要去跑比赛')
+  const count=b.inputs.length
+  assert.equal(await b.post('a','现在可以给建议了吗？'),'ignored')
+  assert.equal(b.inputs.length,count)
+  assert.equal(await b.post('a','鸭仔，现在可以给建议了'),'我在呢')
+  assert.match(b.inputs.at(-1)!,/论文/)
+  assert.doesNotMatch(b.inputs.at(-1)!,/比赛/)
 })

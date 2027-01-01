@@ -1,4 +1,4 @@
-import type { Voice } from './character.ts'
+import { adviceFollowUp, firstPerson, type Voice } from './character.ts'
 import type { Explain } from './reply-reasons.ts'
 import { elapsed } from './reply-timing.ts'
 import { labelRequest } from './friend-signals.ts'
@@ -17,7 +17,7 @@ export type ModelInput={voice?:Voice,question:string,facts:string[],friend?:stri
 export type Model=(input:ModelInput)=>Promise<string>
 export type Event=DirectEvent & {group:string,mentioned:boolean}
 export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
-type Options={localContext?:(sender:string,query:string)=>{friend:string[],voice?:Voice},grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
+type Options={listeningHistory?:(sender:string)=>Turn[]|undefined,localContext?:(sender:string,query:string)=>{friend:string[],voice?:Voice},grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type LocalCommand=(text:string)=>string|undefined
 type MediaReply=()=>Promise<'sent'|'unknown'|'ignored'|'duplicate'>
 type Reply=(text:string)=>Promise<void>
@@ -100,11 +100,11 @@ export class Core {
     if(media){
       try{return finish(await media())}catch{return finish('unknown')}
     }
-    const model:Model=input=>{
+    const model:Model=async input=>{
       const context=this.cfg.localContext?.(e.sender,input.question)
-      if(!context)return this.cfg.model(input)
-      const {friend,voice}=context
-      return this.cfg.model({...input,...(friend.length?{friend}:{}),...(voice?{voice}:{})})
+      const {friend,voice}=context??{}
+      const answer=await this.cfg.model({...input,...(friend?.length?{friend}:{}),...(voice?{voice}:{})})
+      return this.cfg.role==='yazi'?firstPerson(answer,input.question):answer
     }
     const ping=scope==='c2c'&&!e.photo&&e.text.trim()==='测试连接'
     if(localTurn){
@@ -147,7 +147,7 @@ export class Core {
         if(expired) return waiting.promise
         elapsed('queue',queued)
         if(stillAddressed&&!stillAddressed()) return '群聊接话设置已变更。'
-        return this.answer(e.text.trim(),room,user,now,model,cloud,e.photo,command)
+        return this.answer(e,room,user,now,model,cloud,command)
       })
       const done=job.then(()=>{},()=>{})
       this.tails.set(lane,done)
@@ -167,7 +167,9 @@ export class Core {
     return agreementReply(topic,this.db.prepare('SELECT id,body FROM facts WHERE room=? ORDER BY id DESC LIMIT 10').all(room))
   }
 
-  private async answer(text:string,room:string,user:string,now:number,model:Model,cloud?:Cloud,photo?:Photo,command?:LocalCommand){
+  private async answer(event:DirectEvent,room:string,user:string,now:number,model:Model,cloud?:Cloud,command?:LocalCommand){
+    const {sender,photo}=event
+    let text=event.text.trim()
     if(Date.now()-now>25000) return '请求已超时，请重试。'
     if(photo&&'error' in photo) return photo.error
     if(!text&&!photo) return '我没有收到文字或可识别的图片，请重新发送。'
@@ -181,6 +183,17 @@ export class Core {
     if(command&&!photo){
       const local=command(text)
       if(local!==undefined) return local
+    }
+    // Do not forward a local disclosure, saved notes or an unrelated
+    // earlier GPT topic with a short request to give advice.
+    if(!photo&&adviceFollowUp(text)){
+      const history=this.cfg.listeningHistory?.(sender)
+      if(history){
+        if(!history.length)return '你想听我对哪件事的看法？给我一点线索就好。'
+        const out=await model({question:text,history,facts:[]})
+        if(!out?.trim())throw new InvalidReply()
+        return out.trim().slice(0,1800)
+      }
     }
     if(cloud){
       if(this.routers.size>=100) this.routers.delete(this.routers.keys().next().value!)

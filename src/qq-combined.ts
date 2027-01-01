@@ -1,4 +1,4 @@
-import { voiceDirection } from './character.ts'
+import { adviceFollowUp, voiceDirection } from './character.ts'
 import { timings, measure, elapsed } from './reply-timing.ts'
 import { archiveCommand } from './memory-archive.ts'
 import { linkToken, linkMessage } from './linked-memory.ts'
@@ -6,7 +6,7 @@ import { clean } from './friend-signals.ts'
 import type { Sheets } from './character-sheets.ts'
 import { drawingRequest, type DrawImage } from './draw.ts'
 import { DrawReplies, canDraw, type SendPicture } from './qq-draw.ts'
-import { GroupSocial } from './group-social.ts'
+import { canContinue, GroupSocial } from './group-social.ts'
 import type { Path, Reason } from './reply-reasons.ts'
 import { GroupQueue, messageAgeMs } from './group-queue.ts'
 import { sensitive } from './sensitive.ts'
@@ -47,6 +47,9 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
   const directory=access??new Directory(':memory:',app)
   const art=new DrawReplies({sheets,generate,deliver,clock,send,fetchImage})
   const run=sharedModel(model,clock)
+  // Separate from the serializable style hints. Keep at most one short,
+  // delivered exchange for a local handover in this listening session.
+  const listening=new WeakMap<object,{revision:number,rule?:number,question:string,reply:string}>()
   type Peer={core:Core,attention:GroupAttention,active:number,removed:boolean}
   const peers=new Map<number,Peer>()
   let closed=false
@@ -195,8 +198,11 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         }else if(group)queue.cancel()
         let peer=peers.get(grant.id)
         const attention=peer?.attention??new GroupAttention()
-        const reason=group&&!group.mentioned&&rule?attention.select(group,data,clock(),conversationStamp,rule.id,member):undefined
+        const friend=access?.friend(grant.id,event.sender,!!group)
+        const handover=member&&adviceFollowUp(text)&&!!friend?.listeningSession(clock())
+        const reason=group&&!group.mentioned&&rule?attention.select(group,data,clock(),conversationStamp,rule.id,member,handover):undefined
         if(queued&&reason!=='followup')return skip('guard')
+        if(group&&!group.mentioned&&handover&&!reason)return skip('ambient')
         if(reason)pathTaken=reason
         const follow=reason==='followup'||reason==='quote'
         if(group){
@@ -212,7 +218,6 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(group&&drawing&&!direct&&!artFollow) return skip('guard')
         if(!event.photo&&/^(?:清空上下文|确认清空自动记忆|暂停自动记忆|忘记自动记忆|更正自动记忆|忘掉刚才那件事|先别接我的话)/.test(event.text.trim())&&(dm||direct))
           art.forget(grant.id,event.sender)
-        const friend=access?.friend(grant.id,event.sender,!!group)
         const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
           (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
         // Link codes and commands never enter a model, search, image or social prompt.
@@ -232,6 +237,15 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           (!localTurn||clock()-stamp<=30000))
         if(!peer){
           const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
+            listeningHistory:access?sender=>{
+              const author=access.friend(grant.id,sender,kind==='group')
+              const session=author.listeningSession(clock())
+              if(!session)return
+              const last=listening.get(session)
+              if(!last||last.revision!==author.revision()||
+                (kind==='group'&&last.rule!==access.groupRule(grant.id)?.id))return []
+              return [{question:last.question,reply:last.reply}]
+            }:undefined,
             localContext:access?(sender,q)=>{
               const author=access.friend(grant.id,sender,kind==='group')
               const voice=author.currentVoice(clock())
@@ -243,6 +257,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         // Snapshot permission at receipt. A queued message cannot inherit a later grant.
         const policy=!localTurn&&access&&(gpt||drawing)?access.policy(now):undefined
         const media=drawing&&access?()=>{
+          const session=friend?.listeningSession(clock())
+          if(session)listening.delete(session)
           attention.forget(event.sender)
           peer!.core.clearContext(event.sender,id)
           return art.reply({access,grant:grant.id,event,stamp,request:drawing,revision:rule?.id,policy,
@@ -325,10 +341,18 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
             explain('changed')
             throw Error('memory changed')
           }
+          const session=friend?.listeningSession(clock())
           const receipt=await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
           if(/^(?:请求较多|前一条还在处理|这次没能生成|本地服务暂时不可用|消息已过期|已达到使用上限|GPT 暂时不可用|网页服务暂时限流|这次网页搜索没有成功|这次没有识别成功)/.test(answer))
             explain('fallback')
           if(!closed) try{
+            if(session&&session===friend?.listeningSession(clock())){
+              listening.delete(session)
+              const question=event.text.trim()
+              if(observe&&!plan&&revision!==undefined&&revision===friend.revision()&&
+                !adviceFollowUp(question)&&canContinue(question,answer))
+                listening.set(session,{question,reply:answer,revision,rule:rule?.id})
+            }
             if(plan?.sent) plan.sent()
             else friend?.endStory()
           }catch{}

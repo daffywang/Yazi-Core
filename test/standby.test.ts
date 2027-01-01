@@ -154,3 +154,10 @@ test('standby understands a compact call but still requires group permission and
   await send(fake('disabled','鸭仔你在吗'))
   assert.equal(calls.length,2)
 })
+
+test('the standby text responder uses the same first-person voice',async()=>{
+  const {compose}=await import('../cloud/'+'standby.mjs')
+  assert.match(await compose({},{text:'你是谁？'}),/我叫鸭仔/)
+  const env={AI:{run:async()=>({response:'Nie～小黑鸭在呢！'})}}
+  assert.equal(await compose(env,{text:'来陪我说句话'}),'Nie～我在呢！')
+})

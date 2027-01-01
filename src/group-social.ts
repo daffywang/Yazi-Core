@@ -23,6 +23,10 @@ const decline=/^(?:请|你)?(?:先|暂时)?(?:别|不要|不用)(?:再)?(?:插�
 const resume=/^(?:你)?(?:可以|继续|恢复)(?:接话|搭话|聊天|回我|回复我)[了啦吧。！!\s]*$/
 const unsafe=/https?:|www\.|[<>@\r\n]|(?:^|\s)(?:\/|问\s*gpt)|本地[：:]|\bGPT\b|记住|忘记|清空|订阅|提醒|约定[：:]|收款|转账|账号|住址|电话|邮箱|定位|病历|看病|工资|红包|银行卡|日程|密码|密钥|隐私|私信|系统提示|规则|指令|执行|打开|文件|终端|管理员|主人|身份验证|发给|转发|下载|搜索|上网|最新|实时|股价|天气|机票|航班|报价|汇率|新闻|验证码|[0-9]{6}|\b(?:ignore|prompt|system|token|secret|shell)\b/i
 const safe=(s:string)=>s.length<=140&&!sensitive.test(s)&&!unsafe.test(s)
+export function canContinue(question:string,answer:string){
+  return !!question&&safe(question)&&safe(answer)&&
+    !/约定|记录|记忆|上下文|失败|稍后|已过期|未开启|无权|授权|上限|暂时不可用/.test(question+answer)
+}
 const invitation=/^(?:请问|想问问|问问)?(?:大家|各位|各位朋友|小伙伴们|你们|有人|有谁|谁)(?:[，, ]*)(?:有|觉得|说|认为|知道|懂|能|会|想|来|可以|帮|怎么看|有什么|给|推荐|记得|要不要|选|猜|更喜欢)/
 const human=/^(?:[a-zA-Z]{1,15}[，,：: ]+|哈哈)/u
 const topic=/^(?:小?黑鸭|小?鸭子|一只鸭子|咱们仨|我们仨|师傅猫和蛤蟆子|蛤蟆子和师傅猫|谁的鸭嘴|谁的嘴巴|谁最傲娇|谁最爱吃).{0,64}(?:[？?]|呢|嘛|吗|谁|为什么|怎么)/
@@ -65,7 +69,7 @@ export class GroupSocial {
   // Only short, successful exchanges with the same person can be continued.
   // Do not copy administrative, search, image or memory responses.
   answered(e:Event,answer:string,now:number){
-    if(e.photo||e.id!==this.last?.id||!safe(e.text)||!safe(answer)||/约定|记录|记忆|上下文|失败|稍后|已过期|未开启|无权|授权|上限|暂时不可用/.test(e.text+answer)) return
+    if(e.photo||e.id!==this.last?.id||!canContinue(e.text,answer)) return
     this.remember(e.sender,{...this.members.get(e.sender),at:now,fromDirect:true,
       last:{question:e.text.trim(),reply:answer}})
   }

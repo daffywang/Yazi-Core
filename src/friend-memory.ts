@@ -112,6 +112,12 @@ export class Friend{
     this.group=group
   }
   currentVoice(now:number){return this.voice.read(this.scope,this.verifiedRole(),now)}
+  // Opaque key for the local model. A new listening request gets a new
+  // object, even if it arrived at exactly the same clock time.
+  listeningSession(now:number):object|undefined{
+    const state=this.voice.current(this.scope,this.verifiedRole(),now)
+    if(state.listenUntil>now)return state
+  }
   endStory(){forgetStory(this.db,this.scope)}
   private profile(){return this.db.prepare('SELECT name,paused,revision FROM friends WHERE grant_id=? AND member=?').get(...this.scope) as Profile|undefined}
   private links(){return linkedMemory(this.db,this.scope,this.group)}
