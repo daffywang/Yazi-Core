@@ -9,6 +9,7 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "demo": "node src/demo.ts",
+    "memory:preview": "node src/memory-preview.ts",
     "chat": "node --env-file-if-exists=.env src/chat.ts",
     "doctor": "node --env-file-if-exists=.env src/chat.ts --doctor"
   },

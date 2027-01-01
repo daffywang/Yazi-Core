@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { eventFacts } from './episode.ts'
+import { eventFacts, eventClauses } from './episode.ts'
 
 export const castNames=['师傅猫','蛤蟆子','鸭仔'] as const
 export type Companion=typeof castNames[number]
@@ -10,11 +10,11 @@ export function tagPeople(db:DatabaseSync,id:number|bigint,body:string){
   db.prepare('DELETE FROM note_cast WHERE note=?').run(id)
   const present=castNames.filter(name=>body.includes(name))
   if(!present.length)return
-  const facts=eventFacts(body)
+  const clauses=eventClauses(body).map(eventFacts)
   const insert=db.prepare('INSERT INTO note_cast(note,role,together) VALUES(?,?,?)')
   for(const name of present){
     // A photo, a gift recipient or an unnamed "我们仨" is not a co-subject.
-    const joined=facts&&facts.who.includes(name)&&!/^的/.test(facts.what)
+    const joined=clauses.some(facts=>facts&&facts.who.includes(name)&&!/^的/.test(facts.what))
     insert.run(id,name,joined?1:0)
   }
 }

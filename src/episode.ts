@@ -66,7 +66,18 @@ export function explanation(line:string){
 
 // Interpret the original note on demand. Never turn the storage timestamp
 // into an event date or infer participants from the roster.
+// A semicolon separates independently verified fragments. Do not assign a
+// later companion to the first action or share one location across clauses.
+export function eventClauses(body:string){
+  return body.split('；').map((part,i)=>i?part.replace(/^(?:后来|然后|接着|之后|最后|紧接着|再后来)[，, ]*/,''):part)
+}
 export function eventFacts(body:string){
+  const [first,...later]=body.split('；')
+  const facts=singleFacts(first)
+  if(!facts||!later.length)return facts
+  return {...facts,next:[facts.next,...later].filter(Boolean).join('，')}
+}
+function singleFacts(body:string){
   const parts=explanation(body)
   if(!parts)return
   let rest=parts.event.replace(aside,'').replace(mood,'').trim()

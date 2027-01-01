@@ -1,3 +1,5 @@
+import {continuation,mergeEpisode,noSave} from './episode-merge.ts'
+import {characterFollowUp,characterAnswer} from './story-followup.ts'
 import { reminisce } from './memory-voice.ts'
 import { personalReply, type VoiceTurns } from './voice.ts'
 import { castNames, namedCompanions, trioCue } from './participants.ts'
@@ -5,7 +7,7 @@ import { relationQuestion, relationReply } from './relations.ts'
 import {eventQuestion,recallEvent} from './event-recall.ts'
 import {trimReaction} from './episode.ts'
 import { bondQuestion, bondReply, followThrough } from './bond.ts'
-import { initStory, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext, visibleStory } from './story.ts'
+import { initStory, storyFocus, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext, visibleStory } from './story.ts'
 import { initTopics, tagNote, relationship, tradition, association, rememberSuggestion } from './associations.ts'
 import { sensitive } from './gpt-route.ts'
 import { initLinks, linkedMemory, linkMessage, suitablePreference, type Link } from './linked-memory.ts'
@@ -49,7 +51,7 @@ export function initFriends(db:DatabaseSync){
 
 type Contact={role:string,alias:string,member:string|null}
 type Profile={name:string|null,paused:number,revision:number}
-export type Action={kind:'intro'|'manage'|'recall'|'unresolved'|'persona'|'association'|'story',run:()=>string,sent?:()=>void,valid?:()=>boolean}
+export type Action={kind:'intro'|'manage'|'recall'|'unresolved'|'persona'|'association'|'story'|'reported',run:()=>string,sent?:()=>void,valid?:()=>boolean}
 const roles=['师傅猫','蛤蟆子']
 const privateSuffix=/[，, ]+(?:保密|这件事保密|别告诉别人|不要告诉别人|别说出去)$/
 const code=()=>randomBytes(4).toString('hex')
@@ -154,15 +156,46 @@ export class Friend{
       return perform()
     })
   }
-  observe(line:string,event:string,now:number,revision:number){
+  continuation(line:string,now:number){
+    if(!continuation.test(clean(line)))return
+    const part=storyFocus(this.db,this.scope,undefined,now)
+    if(part?.direction==='detail'&&now>=part.story.at&&now-part.story.at<120000)return part.story
+  }
+  observeSequence(lines:string[],event:string,now:number,revision:number){
+    const detail=mergeEpisode(lines,true)
+    if(detail)this.save(detail,false,event,now,revision)
+  }
+  observe(line:string,event:string,now:number,revision:number,previous?:{id:number,body:string}){
     if(line.length>120)return
     const plain=trimReaction(clean(line))
     const confidential=!this.group&&privateSuffix.test(plain)
-    const detail=extract(confidential?plain.replace(privateSuffix,''):plain)
+    const combined=previous&&mergeEpisode([...previous.body.split('；'),plain])
+    const detail=combined??extract(confidential?plain.replace(privateSuffix,''):plain)
     if(!detail) return
+    this.save(detail,confidential,event,now,revision,combined?previous:undefined)
+  }
+  private reindex(id:number,detail:NonNullable<ReturnType<typeof extract>>){
+    this.db.prepare('DELETE FROM recall_terms WHERE note_id=?').run(id)
+    this.db.prepare('DELETE FROM note_topics WHERE note=?').run(id)
+    this.db.prepare('DELETE FROM recall_cooldown WHERE note=?').run(id)
+    this.db.prepare('DELETE FROM story_cursor WHERE anchor=? OR last=?').run(id,id)
+    indexNote(this.db,id,this.scope[0],detail)
+    tagNote(this.db,id,detail.body)
+  }
+  private save(detail:NonNullable<ReturnType<typeof extract>>,confidential:boolean,event:string,now:number,
+    revision:number,previous?:{id:number,body:string}){
     this.change(event,now,()=>{
       if(this.profile()?.paused||this.revision()!==revision) return ''
       const {kind,subject,body}=detail
+      if(previous){
+        const id=previous.id
+        const result=this.db.prepare(`UPDATE friend_notes SET body=? WHERE id=? AND grant_id=? AND member=?
+          AND kind='经历' AND body=?`).run(body,id,...this.scope,previous.body)
+        if(!result.changes)return ''
+        this.reindex(id,detail)
+        shown(this.db,this.scope,now,{story:{id,at:now,body,fromRoom:false},anchor:id,direction:'detail',related:false})
+        return ''
+      }
       let hidden=confidential
       if(kind==='喜欢'||kind==='不喜欢'){
         hidden=hidden||!!this.db.prepare('SELECT 1 FROM friend_notes n JOIN note_privacy p ON p.id=n.id WHERE n.grant_id=? AND n.member=? AND n.subject=?').get(...this.scope,subject)
@@ -270,7 +303,7 @@ export class Friend{
     return header+(rows.length?'\n'+summary.join('\n')+more:search?'，没有找到匹配的记录。':'还没有这页记录。')
   }
 
-  plan(raw:string,event:string,now:number):Action|undefined{
+  plan(raw:string,event:string,now:number,rule?:number):Action|undefined{
     const line=clean(raw)
     if(!line||line.length>120||/[\r\n]/.test(raw)) return
     const local=(answer:string,kind:Action['kind']='recall'):Action=>({kind,run:()=>answer})
@@ -281,6 +314,14 @@ export class Friend{
       this.rename()
       return this.verifiedRole()?'已清除私聊称呼。若也要解除群身份关联，请发「取消关联」。':'已清除你的称呼和账号关联。'
     })
+    if(noSave.test(line)){
+      const session=this.listeningSession(now)
+      if(!session?.waiting)return local('当前没有待保存的分段叙述。要关闭自动记忆，可以发「暂停自动记忆」。','manage')
+      return {kind:'reported',run:()=>{
+        session.temporaryOnly=true
+        return '好，这次只听，不保存这段经历。'
+      },valid:()=>this.listeningSession(now)===session}
+    }
     const intro=introduction(line)
     if(intro) return intro.invalid?local('没有保存。请用简短的个人称呼。','manage'):
       write(()=>this.introduce(intro.name,!!intro.explicit,now),intro.explicit?'manage':'intro')
@@ -300,12 +341,7 @@ export class Friend{
           WHERE grant_id=? AND member=? AND id=? AND kind='经历'`).run(detail.subject,detail.body,...this.scope,id)
         if(!saved.changes)return '没有找到你在这个窗口的这条经历，没有改动。'
         if(confidential)this.db.prepare('INSERT OR IGNORE INTO note_privacy VALUES(?)').run(id)
-        this.db.prepare('DELETE FROM recall_terms WHERE note_id=?').run(id)
-        this.db.prepare('DELETE FROM note_topics WHERE note=?').run(id)
-        this.db.prepare('DELETE FROM recall_cooldown WHERE note=?').run(id)
-        this.db.prepare('DELETE FROM story_cursor WHERE anchor=? OR last=?').run(id,id)
-        indexNote(this.db,id,this.scope[0],detail)
-        tagNote(this.db,id,detail.body)
+        this.reindex(id,detail)
         this.db.prepare('UPDATE friends SET revision=revision+1 WHERE grant_id=? AND member=?').run(...this.scope)
         return '已更正经历 #'+id+'。原编号、记录时间和已有保密设置保留。'
       })
@@ -379,6 +415,21 @@ export class Friend{
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
+    const follow=characterFollowUp(line)
+    if(follow){
+      const lookup=()=>{
+        const thread=this.listeningSession(now)
+        const turns=thread?.read(this.revision(),rule)??[]
+        const part=turns.length||this.profile()?.paused?undefined:
+          storyFocus(this.db,this.scope,this.group?undefined:this.links().current(),now)
+        return {part,text:characterAnswer(follow,part,turns),temporary:turns.length>0}
+      }
+      const result=lookup()
+      if(!result.text)return local('你指的是哪一次呀？告诉我一个地点或一件事，我再想想。','unresolved')
+      const valid=()=>JSON.stringify(lookup())===JSON.stringify(result)
+      return {kind:result.temporary?'reported':'story',run:()=>result.text!,valid,
+        sent:()=>{if(result.part&&valid())shown(this.db,this.scope,now,result.part)}}
+    }
     const relation=relationQuestion(q)
     if(relation&&(!relation.people.length||relation.people.some(s=>s==='我'||castNames.some(role=>role===s))||
       this.contacts().some(c=>c.member&&relation.people.some(s=>matches(c.alias,s))))){

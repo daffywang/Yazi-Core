@@ -22,7 +22,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v3.4'
+const release='鸭仔 v3.6'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -470,6 +470,7 @@ async function main(){
     console.log('聊天语气 · 按已核对身份调整 · 可说「先听我说」或「照平常聊吧」')
     console.log('共同经历 · 本机按同行人查找 · 可问「我和师傅猫有哪些共同回忆？」')
     console.log('倾听 · 发「我分几条说」或「等我说完再回」。最后一段可以直接接「大概就是这样」或「你怎么看？」。')
+    console.log('经历 · 可追问「那后来呢」「她当时怎么说的」。自动记忆开启时可合并连续经历，分段讲述时发「这次别记」可跳过。')
     console.log('自动记忆按窗口和发言人区分。发「我的自动记忆」翻页，发「查回忆 大阪」搜索。')
     showGPT(access)
     if(first){

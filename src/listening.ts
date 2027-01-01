@@ -20,7 +20,7 @@ const person=/^(?:那|所以)?[，, ]*([她他])(?:是(?:谁|哪位|你(?:的)?�
 const fresh=/^(?:换个话题|换个事|说点别的|刚才那段别算|刚才那段算了|重新说|我重新说|我从头说)$/
 const narrative=/^(?:我|刚才|刚刚|上周|前天|早上|下午|晚上|差一点|当时|今天|昨天|最近|其实|还有|然后|后来|接着|最后|结果|可是|不过|但是|所以|因为|而且|只是|明明|本来|原本|还好|尤其|关键是|最难过|让我|那天|那时候|一开始|没想到|说错了|不对|不是|更正一下|准确地说|应该是|他|她|这次|那次|第一|第二|第三|第四|师傅猫|蛤蟆子)/
 const request=/^(?:查看|请|帮|重新|更改|查询|麻烦|能不能|可不可以|是不是|分析|总结|解释|推荐|再来|继续|你|测试|查|生成|画)|我想听你|我想问|我想知道|我希望你|我要求你|我需要你|帮我|请你|翻译|生图|画一|画个|画张|查一下|给我建议/
-const control=/保密|别告诉|秘密|配对|关联|群称呼|^我(?:叫|的名字是|是师傅猫|是蛤蟆子)|叫我|确认|授权|取消|停止|暂停|恢复|开启|我的记录|回忆|我只想说说|先听我|等我说完|等我讲完|听我说|让我说完|说完再|讲完再|照平常聊|正常聊|不聊了|先别回|不要回/
+const control=/别记|别存|只听不记|不要记|不要保存|保密|别告诉|秘密|配对|关联|群称呼|^我(?:叫|的名字是|是师傅猫|是蛤蟆子)|叫我|确认|授权|取消|停止|暂停|恢复|开启|我的记录|回忆|我只想说说|先听我|等我说完|等我讲完|听我说|让我说完|说完再|讲完再|照平常聊|正常聊|不聊了|先别回|不要回/
 const question=/什么|谁|如何|多少|哪[里个天]|关系|想我|在吗|你说呢|你觉得|[?？]|[吗么]$|(?<!不知道|不知道该)怎么/
 export function listeningIntent(text:string,explicitWait=false):ListeningIntent|undefined{
   const raw=text.trim().replace(/^小?鸭仔[，,！!：: ]*/,'')
@@ -153,6 +153,7 @@ export function referent(text:string,history:Turn[],speaker?:string,focus?:Focus
 // A session belongs to one VoiceTurns entry. Neither its contents nor its
 // identifier are part of the voice hints passed to an external model.
 export class ListeningThread{
+  temporaryOnly=false
   waiting:boolean
   private turns:Turn[]=[]
   private revision?:number

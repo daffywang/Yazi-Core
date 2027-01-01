@@ -1,3 +1,5 @@
+import { noSave } from './episode-merge.ts'
+import {characterFollowUp} from './story-followup.ts'
 import { voiceDirection } from './character.ts'
 import { listeningIntent, pendingFragment, inlineHandover, type ListeningThread, canContinue, RecentCharacters } from './listening.ts'
 import { timings, measure, elapsed } from './reply-timing.ts'
@@ -174,11 +176,13 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       const friend=access?.friend(grant.id,event.sender,!!group)
       const refKey=grant.id+':'+event.sender
       const initial=friend?.listeningSession(now)
+      const characterCue=!!friend&&!!characterFollowUp(text)
+      const laterCue=!!group&&/^(?:那[，, ]?)?(?:再后来|后来|再往后|然后|接下来)(?:呢|呀|吗|吧)?[？?！!。 ]*$/.test(text)
       const intent=(initial||/[她他]/.test(text))?listeningIntent(text):undefined
       const explicit=!!(dm||group?.mentioned)
       const ending=initial?.waiting?inlineHandover(text,explicit):undefined
       const fragment=initial?.waiting&&!ending?pendingFragment(text,explicit):undefined
-      const listenCue=initial?!!intent||!!fragment||!!ending:!!friend&&intent==='person'&&
+      const listenCue=initial?noSave.test(clean(text))||!!intent||!!fragment||!!ending:!!friend&&intent==='person'&&
         !!characters.get(refKey,now,friend.revision(),rule?.id,friend.verifiedRole())
       let waited=0
       let queued=false
@@ -186,10 +190,10 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       let success=false
       try{
         // Do not put a correction behind the very answer it invalidates.
-        const editing=initial?.answering&&(fragment||ending)
+        const editing=initial?.answering&&(fragment||ending||noSave.test(clean(text)))
         if(turn&&group&&!group.mentioned&&!editing&&queue.continues(turn)&&text.length<=120&&
           !group.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&!data.mentions?.length&&
-          !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&(queuedQuestion(text)||listenCue)){
+          !/[<>@\r\n]|https?:|绑定|清空|忘记|记住|本地[：:]|订阅|提醒/.test(text)&&!sensitive.test(text)&&(queuedQuestion(text)||listenCue||characterCue||laterCue)){
           pathTaken='followup'
           const version=directory.policy(now)?.version
           const result=await queue.wait(turn)
@@ -211,7 +215,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         const attention=peer?.attention??new GroupAttention()
         if(queued&&listenCue&&initial!==friend?.listeningSession(clock()))return skip('changed')
         if(group?.mentioned)attention.seen(group.sender)
-        const handover=member&&listenCue
+        const handover=member&&(listenCue||characterCue||laterCue)
         const reason=group&&!group.mentioned&&rule?attention.select(group,data,clock(),conversationStamp,rule.id,member,handover):undefined
         if(queued&&reason!=='followup')return skip('guard')
         if(group&&!group.mentioned&&handover&&!reason)return skip('ambient')
@@ -243,7 +247,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return skip('guard')
         let revision=friend?.revision()
         let verified=friend?.verifiedRole()
-        let plan=plain&&group&&!blocked?friend!.plan(event.text,event.id,now):undefined
+        let plan=plain&&group&&!blocked?friend!.plan(event.text,event.id,now,rule?.id):undefined
+        if(group&&!direct&&(characterCue&&(!plain||plan?.kind==='unresolved')||laterCue&&!plan&&!listenCue))return skip('ambient')
         const localTurn=drawing||blocked?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
           !!direct,follow,friend?.name(),plan,explain,handover):
           group&&plan&&(direct||follow&&plan.kind!=='manage')?
@@ -282,12 +287,24 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           (dm||direct||follow)&&!introduction(clean(event.text))&&!commandText(event.text)
         const inline=accepting?(reason==='name'?inlineHandover(event.text,true):ending):undefined
         const hold=accepting&&!inline?(reason==='name'?pendingFragment(event.text,true):fragment):undefined
-        // Only the final cue is an incoming question. The preceding story is
-        // private input to this listener, never a note, command or GPT prompt.
+        // Held fragments never become commands or GPT prompts. Evaluate
+        // eligible events locally only after QQ accepts the final answer.
         if(inline)event.text=inline.cue
         const kindOfReply=initial&&plain&&!blocked&&!plan&&!drawing&&!localTurn&&listeningIntent(event.text)
         let claim:ReturnType<ListeningThread['claimFinish']>
-        if(initial&&(kindOfReply==='finish'||kindOfReply==='advice')){
+        // Do not queue an opt-out behind an answer already in inference.
+        // Apply it only to the original listener after claiming the QQ event.
+        const optOut=initial?.waiting&&plain&&!blocked&&(dm||direct||follow)&&noSave.test(clean(event.text))
+        if(optOut&&initial){
+          event.claimListening=()=>{
+            if(!selected()||initial!==friend?.listeningSession(clock())||
+              directory.lookup(kind,id)?.id!==grant.id||friend.revision()!==revision)return false
+            if(!plan)plan=friend.plan(event.text,event.id,now,rule?.id)
+            if(plan?.kind!=='reported'||!initial.waiting)return false
+            initial.temporaryOnly=true
+            return true
+          }
+        }else if(initial&&(kindOfReply==='finish'||kindOfReply==='advice')){
           event.claimListening=()=>{
             if(!selected()||revision===undefined||initial!==friend?.listeningSession(clock())||
               friend.revision()!==revision||directory.lookup(kind,id)?.id!==grant.id){
@@ -371,7 +388,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           if(plain){
             revision=friend!.revision()
             verified=friend!.verifiedRole()
-            plan=friend!.plan(line,event.id,now)
+            if(!optOut)plan=friend!.plan(line,event.id,now)
           }
           if(plan&&plan.kind!=='unresolved'){
             if(plan.kind==='manage'||plan.kind==='intro') peer!.core.clearContext(event.sender,id)
@@ -411,8 +428,19 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           const receipt=await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)
           if(/^(?:请求较多|前一条还在处理|这次没能生成|本地服务暂时不可用|消息已过期|已达到使用上限|GPT 暂时不可用|网页服务暂时限流|这次网页搜索没有成功|这次没有识别成功)/.test(answer))
             explain('fallback')
+          // Capture only verified, accepted fragments before advice clears
+          // the session. A changed or failed response never commits a story.
+          let heard:ReturnType<ListeningThread['read']>|undefined
+          let previous:{id:number,body:string}|undefined
+          const skipNote=session?.waiting&&session.temporaryOnly
+          if(observe&&!closed&&note!=='fallback')try{
+            if(claim?.current()&&session?.waiting&&!skipNote&&
+              session===friend?.listeningSession(clock())&&revision!==undefined)
+              heard=session.read(revision,rule?.id)
+            else if(!claim&&!plan&&!session?.waiting)previous=friend?.continuation(event.text,now)
+          }catch{console.warn('本机未能读取这段经历。')}
           if(!closed) try{
-            if(!blocked&&session&&session===friend?.listeningSession(clock())&&note!=='fallback'&&(!claim||claim.current())){
+            if(!blocked&&plan?.kind!=='reported'&&session&&session===friend?.listeningSession(clock())&&note!=='fallback'&&(!claim||claim.current())){
               const question=event.text.trim()
               const intent=plain&&!plan?listeningIntent(question):undefined
               if(intent==='story'&&observe&&revision!==undefined&&revision===friend.revision()&&canContinue(question,answer))
@@ -428,7 +456,12 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           }catch{}
           if(observe&&!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id){
             // A note write failure cannot turn a successful QQ delivery into a retry.
-            try{friend!.observe(event.text,event.id,now,revision!)}catch{console.warn('本机自动记忆未能保存。')}
+            try{
+              if(heard?.length&&heard.every(t=>!t.reply&&!t.omitted))
+                friend!.observeSequence(heard.map(t=>t.question),event.id,now,revision!)
+              else if(!claim&&note!=='fallback'&&!skipNote)
+                friend!.observe(event.text,event.id,now,revision!,previous)
+            }catch{console.warn('本机自动记忆未能保存。')}
           }
           if(group&&rule?.enabled&&!closed&&selected()){
             const addressedLocal=member&&localTurn?.control&&plan&&plan.kind!=='manage'&&

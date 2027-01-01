@@ -1,10 +1,11 @@
+import { eventFacts } from './episode.ts'
 import { tellStory } from './memory-voice.ts'
 import type {DatabaseSync} from 'node:sqlite'
 import type {Link} from './linked-memory.ts'
 
 type Scope=[number,string]
 export type Story={id:number,at:number,body:string,fromRoom:boolean}
-export type Part={story:Story,anchor:number,direction:'forward'|'backward'|'detail'|'choose',related:boolean}
+export type Part={story:Story,anchor:number,direction:'forward'|'backward'|'detail'|'choose'|'after',related:boolean}
 
 export function initStory(db:DatabaseSync){
   // A short-lived pointer, never a copy of a quote. Deletions invalidate it.
@@ -66,7 +67,15 @@ export function storyTurn(db:DatabaseSync,scope:Scope,link:Link|undefined,line:s
   }
   if(!storyNext.test(line)) return
   const current=storyFocus(db,scope,link,now)
-  if(!current||current.direction==='detail'||current.direction==='choose')return
+  if(!current||current.direction==='choose')return
+  // An episode's own second clause comes before advancing the timeline.
+  if(current.direction!=='after'&&/^(?:那[，,]?)?(?:后来|然后|接下来)/.test(line)){
+    const next=eventFacts(current.story.body)?.next
+    if(next)return {part:{...current,direction:'after' as const},
+      answer:(current.story.fromRoom?'你在群里说过':'你说过')+'「'+next+'」。'}
+    if(current.direction==='detail')return {part:current,answer:'这件事后面发生了什么，我还没记下来。'}
+  }
+  if(current.direction==='detail'&&!/再后来|再往后/.test(line))return
   const forward=/后来|然后|接下来|往后/.test(line)?true:/往前|更早|之前/.test(line)?false:current.direction==='forward'
   const story=find(db,scope,link,forward,current.story.id,current.related?current.anchor:undefined)
   if(!story) return {answer:forward?'再往后，我还没记下别的相关经历。':'再往前，我没找到别的相关经历。'}
