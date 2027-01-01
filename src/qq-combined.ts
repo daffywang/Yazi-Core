@@ -1,3 +1,5 @@
+import { drawingRequest, type DrawImage } from './draw.ts'
+import { DrawReplies, canDraw, type SendPicture } from './qq-draw.ts'
 import { GroupSocial } from './group-social.ts'
 import { GroupAttention } from './group-attention.ts'
 import { evaluate, type forecast } from './watch.ts'
@@ -10,7 +12,7 @@ import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
 import { Directory, deliveryLabels, type Delivery, type Kind } from './qq-access.ts'
 
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {generate?:DrawImage,deliver?:SendPicture,access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -31,8 +33,9 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lookup,weather,fetchImage=downloadQQImage}:Options){
+export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lookup,weather,generate,deliver,fetchImage=downloadQQImage}:Options){
   const directory=access??new Directory(':memory:',app)
+  const art=new DrawReplies({generate,deliver,clock,send,fetchImage})
   const run=sharedModel(model,clock)
   type Peer={core:Core,attention:GroupAttention,active:number,removed:boolean}
   const peers=new Map<number,Peer>()
@@ -90,6 +93,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
     },
     close(){
       closed=true
+      art.close()
       social=undefined
       for(const [id,peer] of peers) drop(id,peer)
       if(!access) directory.close()
@@ -127,18 +131,24 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         if(rule?.enabled!==2) social=undefined
         else if(social?.revision!==rule.id) social=new GroupSocial(rule.id,pause)
       }
+      const direct=group?.mentioned||reason==='name'
+      const drawing=access?drawingRequest(event.text,!!event.photo):undefined
+      const artFollow=group&&!direct&&drawing&&'repeat' in drawing&&drawing.repeat&&
+        art.hasContext(grant.id,event.sender,access!.policy(now)?.version??-1,rule?.id)
+      if(group&&drawing&&!direct&&!artFollow) return 'ignored'
+      if(!event.photo&&/^(?:清空上下文|确认清空自动记忆|暂停自动记忆|忘记自动记忆|忘掉刚才那件事|先别接我的话)/.test(event.text.trim())&&(dm||direct))
+        art.forget(grant.id,event.sender)
       const friend=access?.friend(grant.id,event.sender,!!group)
       const plain=!!friend&&!event.photo&&!data.message_reference&&!data.msg_elements?.length&&!data.attachments?.length&&
         (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
       let revision=friend?.revision()
       let plan=plain&&group?friend!.plan(event.text,event.id,now):undefined
-      const direct=group?.mentioned||reason==='name'
-      const localTurn=group&&social&&rule?social.offer(group,data,now,stamp,
+      const localTurn=drawing?undefined:group&&social&&rule?social.offer(group,data,now,stamp,
         !!direct,reason==='followup',friend?.name(),plan):
         group&&plan&&(direct||reason==='followup'&&plan.kind!=='manage')?
           {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
-      if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn)) return 'ignored'
-      const selected=()=>!(reason||localTurn)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
+      if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn&&!artFollow)) return 'ignored'
+      const selected=()=>!(reason||localTurn||artFollow)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
         (!localTurn||clock()-stamp<=30000))
       if(!peer){
         const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
@@ -147,7 +157,17 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
         peers.set(grant.id,peer)
       }
       // Snapshot permission at receipt. A queued message cannot inherit a later grant.
-      const policy=!localTurn&&access&&gpt?access.policy(now):undefined
+      const policy=!localTurn&&access&&(gpt||drawing)?access.policy(now):undefined
+      const media=drawing&&access?()=>{
+        attention.forget(event.sender)
+        peer!.core.clearContext(event.sender,id)
+        return art.reply({access,grant:grant.id,event,stamp,request:drawing,revision:rule?.id,policy,
+          target:Object.freeze({scope:dm?'c2c':'group',targetId:id,msgId:event.id}),
+          quoted:!!(data.message_reference||data.msg_elements?.length||data.mentions?.length&&
+            (!Array.isArray(data.mentions)||data.mentions.some((m:any)=>m?.is_you!==true))),
+          allowed:()=>!closed&&selected()&&directory.lookup(kind,id)?.id===grant.id&&
+            (!group||directory.groupRule(grant.id)?.id===rule?.id)})
+      }:undefined
       let forwarded=false
       const reserve=(service:'gpt'|'search',step?:'summary')=>{
         if(!policy||closed||!selected()||clock()-stamp>90000||directory.policy(clock())?.version!==policy.version)
@@ -159,6 +179,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       }
       const cloud:Cloud|undefined=policy&&gpt&&(dm?policy.id:policy.groupId)===grant.id&&
         stamp>=Math.floor(policy.since/1000)*1000?{
+          drawing:!!generate&&!!deliver&&canDraw(policy,!!group,grant.id),
           version:policy.version,mode:policy.mode,unlimited:!!policy.unlimited,vision:!!policy.vision,
           lookup:policy.search&&lookup?async input=>{
             const notice=reserve('search')
@@ -230,8 +251,8 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       let state:Delivery='failed'
       peer.active++
       try{
-        const result=dm?await peer.core.direct(dm,reply,cloud,command):
-          await peer.core.handle(group!,reply,cloud,reason||localTurn?selected:undefined,localTurn)
+        const result=dm?await peer.core.direct(dm,reply,cloud,command,media):
+          await peer.core.handle(group!,reply,cloud,reason||localTurn||artFollow?selected:undefined,localTurn,media)
         if(Object.hasOwn(deliveryLabels,result)) state=result as Delivery
         return result
       }finally{

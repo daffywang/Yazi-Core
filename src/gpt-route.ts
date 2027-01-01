@@ -7,7 +7,7 @@ import { flightFallback, planFlight, type Draft } from './flight.ts'
 import { SearchBusy, searchPrompt, withSources, type Lookup, type Source } from './online-search.ts'
 
 export type Cloud={
-  lookup?:Lookup,unlimited?:boolean,vision?:boolean
+  lookup?:Lookup,unlimited?:boolean,drawing?:boolean,vision?:boolean
   version:number,mode:GPTMode,
   ask:(prompt:string,photo?:string,step?:'summary')=>Promise<{answer:string}|{notice:string}>
 }
@@ -67,14 +67,15 @@ function lookupAnswer(answer:string,route?:string){
 function capabilities(text:string,cloud?:Cloud){
   if(/https?:|本地[：:]/i.test(text)) return
   if(/^(?:在?QQ(?:里|上)?[，, ]*)?(?:鸭仔[，, ]*)?(?:你)?(?:现在)?(?:能否|会不会|可不可以|可以|能不能|能|会|支持)?(?:直接|自己|帮我)?(?:生图|画图|画画|生成(?:图片|图像)|用图片回复|发图片)(?:回复|功能)?(?:了)?[吗嘛么呢？?]+$/i.test(text))
-    return (cloud?.vision?'我能看图，也能用文字描述它。':'这个窗口目前没有开启识图。')+'我现在还不能在 QQ 里生成图片发回来，可以帮你写画图提示词。'
+    return cloud?.drawing?'可以呀！试试「画一张鸭仔在海边看日落的插画」。'+(cloud.vision?'也可以把一张图片和修改要求一起发来。':''):
+      (cloud?.vision?'我能看图，也能用文字描述它。':'这个窗口目前没有开启识图。')+'我现在还不能在 QQ 里生成图片发回来，可以帮你写画图提示词。'
   const asksModel=/(?:你|鸭仔).{0,15}(?:什么|哪个|哪种|哪款|哪个版本|什么版本|什么样的)(?:AI|大|语言|AI大|大语言)?模型|(?:你|鸭仔).{0,12}模型(?:是|版本)/i.test(text)
   const asksTools=/你(?:的)?(?:功能|能力)(?:是什么|有哪些)|你(?:现在)?(?:会干什么|能做什么|有什么功能|有哪些功能)|(?:你|鸭仔).{0,18}(?:能否|会不会|能不能|可不可以|可以|能|支持|有没有|有).{0,12}(?:联网|上网|网上查东西|搜索|浏览网页|读网页|看图|识图|识别图片)(?:功能|了吗|吗|么|啊|呀|了|嘛|呢|[?？。，,！! ]|$)|^(?:可以|能|会)?(?:上网|联网|浏览网页|搜索|看图)(?:了)?[吗么嘛?？]+/i.test(text)
   if(!asksModel&&(!asksTools||/帮我(?:搜|查|找)|(?:搜索|浏览网页|上网|联网)[，, ]*(?:一下|一下子|帮我|查|找|搜|看看|关于|[A-Za-z])/i.test(text))) return
   if(!cloud) return 'Nie～这个窗口目前使用本地 Qwen，暂未授权云端模型、识图和搜索。'
   const web=cloud.lookup?'能搜公开资料，也能读公开 HTTPS 网页并附来源。你可以说「查一下最近的新闻」或直接贴公开链接。':'这个窗口的联网搜索和网页阅读已关闭。'
   return 'Nie～'+web+'我用的是 OpenAI 的 '+gptModel+'，简单闲聊也会用本机 Qwen。'+
-    (cloud.vision?'我也可以看图。':'图片识别已关闭。')+(cloud.mode==='manual'?'当前请在云端问题前加「问GPT」。':'')
+    (cloud.vision?'我也可以看图。':'图片识别已关闭。')+(cloud.drawing?'还会画图，你可以直接说「画一张……」。':'')+(cloud.mode==='manual'?'当前请在云端问题前加「问GPT」。':'')
 }
 
 // One per conversation and sender. Only cloud turns and structured flight

@@ -16,6 +16,7 @@ export type Event=DirectEvent & {group:string,mentioned:boolean}
 export type DirectEvent={bot:string,id:string,sender:string,text:string,photo?:Photo}
 type Options={localContext?:(sender:string,query:string)=>string[],grantId?:number,rememberTurns?:boolean,peer?:string,path:string,role:string,bot:string,groups:string[],model:Model}
 type LocalCommand=(text:string)=>string|undefined
+type MediaReply=()=>Promise<'sent'|'unknown'|'ignored'|'duplicate'>
 type Reply=(text:string)=>Promise<void>
 const key=(...ids:string[])=>createHash('sha256').update(JSON.stringify(ids)).digest('hex')
 const valid=(v:unknown)=>typeof v==='string' && v.trim().length>0 && v.length<=256
@@ -65,22 +66,22 @@ export class Core {
     return 'ok'
   }
 
-  async handle(input:Event,send:Reply,cloud?:Cloud,stillAddressed?:()=>boolean,localTurn?:LocalTurn){
+  async handle(input:Event,send:Reply,cloud?:Cloud,stillAddressed?:()=>boolean,localTurn?:LocalTurn,media?:MediaReply){
     const e={...input}
     if(this.cfg.peer!==undefined) return 'ignored'
     if(![e.bot,e.group,e.sender,e.id].every(valid)||e.bot!==this.cfg.bot||
       e.sender===e.bot||(e.mentioned!==true&&stillAddressed?.()!==true)||!this.cfg.groups.includes(e.group)||
       typeof e.text!=='string') return 'ignored'
-    return this.process(e,e.group,send,cloud,undefined,stillAddressed,localTurn)
+    return this.process(e,e.group,send,cloud,undefined,stillAddressed,localTurn,media)
   }
 
-  async direct(e:DirectEvent,send:Reply,cloud?:Cloud,command?:LocalCommand){
+  async direct(e:DirectEvent,send:Reply,cloud?:Cloud,command?:LocalCommand,media?:MediaReply){
     if(![e.bot,e.sender,e.id].every(valid)||e.sender!==this.cfg.peer||e.sender===e.bot||
       e.bot!==this.cfg.bot||typeof e.text!=='string') return 'ignored'
-    return this.process({...e},e.sender,send,cloud,command)
+    return this.process({...e},e.sender,send,cloud,command,undefined,undefined,media)
   }
 
-  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud,command?:LocalCommand,stillAddressed?:()=>boolean,localTurn?:LocalTurn){
+  private async process(e:DirectEvent,conversation:string,send:Reply,cloud?:Cloud,command?:LocalCommand,stillAddressed?:()=>boolean,localTurn?:LocalTurn,media?:MediaReply){
     const scope=this.cfg.peer!==undefined?'c2c':'group'
     const room=key('qq',scope,this.cfg.role,e.bot,conversation)
     const user=key(room,e.sender)
@@ -92,6 +93,9 @@ export class Core {
     const finish=(state:string)=>{
       this.db.prepare('UPDATE events SET state=? WHERE id=?').run(state,id)
       return state
+    }
+    if(media){
+      try{return finish(await media())}catch{return finish('unknown')}
     }
     const model:Model=input=>{
       const friend=this.cfg.localContext?.(e.sender,input.question)

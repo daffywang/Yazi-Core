@@ -2,12 +2,15 @@ import { execFileSync, spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { accessSync,constants,realpathSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { QQBot } from '@tencent-connect/qqbot-nodejs'
+import { QQBot, MediaFileType } from '@tencent-connect/qqbot-nodejs'
 import { qrConnect } from '@tencent-connect/qqbot-connector'
 import { ready,ollama } from './ollama.ts'
 import { qqProfile } from './qq-profile.ts'
 import { binary, openClawGPT } from './openclaw-gpt.ts'
 import { publicSearch } from './online-search.ts'
+import { ArtFailure, connectArt, openClawArt } from './openclaw-draw.ts'
+import { UploadError, type SendPicture } from './qq-draw.ts'
+import { artPrompt } from './draw.ts'
 import { combined } from './qq-combined.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
@@ -24,8 +27,21 @@ function openOllama(){
   try{execFileSync('/usr/bin/open',['-g','-a','Ollama'],{stdio:'ignore',timeout:5000})}catch{}
 }
 
-export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq')){
-  const hub=combined({app:bot.appId,access,model,gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
+// Same two SDK calls as sendImage, with a new authorization check between
+// upload and publication. Never omit the triggering QQ message ID.
+export function qqPictures(bot:QQBot):SendPicture{
+  return async(target,image,valid)=>{
+    if(!target.msgId||!valid()) throw Error('expired')
+    const upload=await bot.uploadMedia({target,fileType:MediaFileType.IMAGE,
+      buffer:image.bytes,fileName:'yazi.'+image.ext,srvSendMsg:false}).catch(()=>{throw new UploadError()})
+    if(!upload?.file_info) throw new UploadError()
+    if(!valid()) throw Error('expired')
+    await bot.mediaApi.sendMediaMessage(target.scope,target.targetId,upload.file_info,bot.getCredentials(),{msgId:target.msgId})
+  }
+}
+
+export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq'),generate=openClawArt()){
+  const hub=combined({app:bot.appId,access,model,generate,deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
   let generation=0
@@ -116,6 +132,8 @@ function showGPT(access:Directory){
   const usage=(n:number)=>'过去 24 小时已用 '+n+(policy.unlimited?' 次 · 本地不限次':'/'+policy.cap+' 次')
   console.log(scope+' · '+mode+' · '+usage(policy.used))
   console.log(policy.vision?'图片识别已开启 · 触发识图的图片会发送给 OpenAI。':'图片识别已关闭。')
+  const artScope=policy.drawing===2&&policy.groupId?'私聊 #'+policy.id+' + 群聊 #'+policy.groupId:'私聊 #'+policy.id
+  console.log(policy.drawing?'图片生成已开启 · '+artScope+' · Codex OAuth · 以实际出图为准。':'图片生成已关闭。')
   const info=access.personal.stats(policy.id)
   if(policy.search) console.log('公开网页阅读已开启 · 可以直接发送公开 HTTPS 链接。')
   console.log('仅回复来信 · 本人订阅 '+info.count+' 个 · 未查阅结果 '+info.unread+' 条'+(policy.search?'':' · 已暂停'))
@@ -182,7 +200,7 @@ async function main(){
       const id=Number(process.argv[3]),cap=Number(process.argv[4])
       try{accessSync(binary,constants.X_OK)}catch{throw Error('missing claw')}
       access.enableGPT(id,cap)
-      console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。群聊 GPT、搜索和图片识别已关闭。')
+      console.log('仅私聊 #'+id+' 开启 GPT。每 24 小时最多 '+cap+' 次。群聊 GPT、搜索、图片识别和生图已关闭。')
       console.log('当前为手动模式。发「问GPT 你的问题」，或用 '+script+'--gpt-auto 开启自动调用。')
       return
     }
@@ -205,6 +223,32 @@ async function main(){
       access.configure({unlimited:command==='--unlimited'})
       showGPT(access)
       if(command==='--unlimited') console.log('已取消本机的 GPT 和搜索次数上限，授权群成员也可消耗账号额度。服务商限制仍生效。')
+      return
+    }
+    if(command==='--draw-on'||command==='--draw-off'||command==='--draw-test'){
+      const policy=access.policy()
+      if(!policy) throw Error('no gpt policy')
+      if(command==='--draw-test'){
+        if(!policy.drawing) throw Error('draw disabled')
+        console.log('正在用生图账户试画一张小黑鸭。会占用一次生图用量，不会发到 QQ。')
+        try{
+          const picture=await openClawArt()(artPrompt('一只原创黑色绒毛鸭仔，手捧小花，浅蓝背景。',false),undefined,AbortSignal.timeout(125000))
+          console.log('生图自测通过 · '+picture.ext+' · '+picture.bytes.length+' 字节 · 临时图片已清理。')
+        }catch(error){
+          if(error instanceof ArtFailure) console.error(error.message)
+          throw Error('draw test')
+        }
+        return
+      }
+      if(command==='--draw-on'){
+        try{accessSync(binary,constants.X_OK)}catch{throw Error('missing claw')}
+        console.log('请用自己的 ChatGPT 账号完成 OpenClaw 的 Codex OAuth 登录，授权码和链接不要发给别人。')
+        console.log('启用范围为现有 GPT 私聊和已授权的群。该群所有成员的画图请求都可能消耗你的额度。')
+        connectArt()
+        if(access.policy()?.version!==policy.version) throw Error('draw changed')
+      }
+      access.configure({drawing:command==='--draw-on'})
+      showGPT(access)
       return
     }
     if(command==='--vision-on'||command==='--vision-off'){
@@ -258,6 +302,11 @@ async function main(){
 }
 
 const errors:Record<string,string>={
+  'draw cli':'当前 OpenClaw 缺少所需的 infer image generate 选项，请检查版本。没有开启新的生图授权。',
+  'draw login':'生图登录或账户选择未成功。请核对 OpenClaw 的 OpenAI Codex OAuth 支持，原有文字聊天设置未更改。',
+  'draw changed':'登录期间授权已变更，请核对 --status 后重试。',
+  'draw disabled':'请先用 --draw-on 开启图片生成。',
+  'draw test':'生图自测没有通过。请核对账户权限、网络、OpenClaw 版本与额度。',
   aliases:'请按师傅猫、蛤蟆子的顺序填写两个不同的简短昵称，不能输入 QQ 号。',
   'aliases exist':'群友档案已经存在。请先核对 --status。确需重新配对可用 --group-friends-clear 移除两位的关联。',
   ticket:'未确认。请核对两条消息的发言人、核对号和顺序，过期后重新自我介绍。已经确认的一位用 - 占位。',

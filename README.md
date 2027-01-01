@@ -153,6 +153,33 @@ bash scripts/mac-qq.sh --search-on
 | 关闭联网搜索，保留 GPT | `bash scripts/mac-qq.sh --search-off` |
 | 关闭全部云端功能 | `bash scripts/mac-qq.sh --gpt-off` |
 
+### v1.6 让鸭仔在 QQ 里回图片
+
+已授权 GPT 的本人私聊和一个群可选用 OpenClaw 的 `openai/gpt-image-2`。旧版升级默认关闭生图，文字聊天继续用原来的 `yazi` 配置。之前的 Sign in with ChatGPT (SIWC) 只提供部分能力，生图需要在 OpenClaw 中单独完成 Codex OAuth 授权。可以尝试使用同一个 ChatGPT 账号，是否能用以实际返回为准。详见 [OpenClaw 账号区别](https://docs.openclaw.ai/providers/openai/authentication)及[生图支持](https://docs.openclaw.ai/providers/openai/image-and-video)。
+
+**启用前**　先核对 `--status` 中的 GPT 私聊与群。已授权的群成员可以使用账号的生图额度，请告知群友。生图与 GPT 共用本机的用量计数，开启本机不限次后仍受账号权限和服务商用量限制。无需在 QQ 输入密钥或登录信息。不要在生图专用配置中添加 API Key、付费备用凭据或自定义服务地址。
+
+```sh
+cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --stop && bash scripts/mac-qq.sh --online && bash scripts/mac-qq.sh --draw-on
+```
+
+按终端提示完成 OpenClaw 的 Codex OAuth 登录，使用自己的账户，不要分享链接或验证码。脚本使用独立的 `yazi-art` 配置，指定 OAuth 登录，不传入环境中的 API Key。登录后只允许当前 GPT 授权范围。若先前仅授权私聊，请先确认目标群编号并授权该群，再执行 `--draw-on`。变更授权群后不会自动继承旧群生图权限。普通聊天的自动或手动模式不影响明确的画图命令。
+
+| 场景 | 发给鸭仔的消息 | 预期 |
+|---|---|---|
+| 私聊 | 画一张鸭仔在大阪吃炸虾串的插画 | 直接收到一张图片 |
+| 群聊 | 鸭仔，画一张你和蛤蟆子吃火锅、师傅猫刚好路过的照片 | 只在原群回复这条消息。智能接话及群成员模式可直接叫名字，仅 @ 模式需真正 @ |
+| 同一个人在两分钟内接着画 | 再画一张，换成夜景 | 根据上一条文字生图描述重画，不保证构图和外形完全一致 |
+| 带图编辑 | 同一条消息附一张原图和「把这张照片改成漫画风格」 | 需同时启用识图。群里也要点名。仅使用本条附件，不读取引用、旧图或用户提供的网址 |
+| 功能检查 | 你可以生成图片回复吗？ | 返回当前开关说明，不启动生图 |
+
+- 只允许明确的请求，每次一张。名字、角色、画面来自本条描述及固定的原创角色外观提示。不会自动添加私人记忆、联系人表或其他群友的上文。问答和画图分别处理，画图过程中可以继续聊天。
+- 仅保留同一窗口同一发言人的最近一次文字生图描述用于短期续画。发「清空上下文」、切换授权或重启可停用该上下文。带图编辑不保留原图，继续编辑需重新附图。
+- 描述和选定的原图会交给 OpenClaw 与 OpenAI。图片命令通过 CLI 的 `--prompt` 传参，避免写入隐私和凭据。程序用独立的临时目录并在结束时清理，读取的结果限制为 8 MB 以内的 PNG、JPEG 或静态 WebP。回复会上传至 QQ。平台和服务商各自的存储规则仍然适用。
+- 常驻服务在生成、上传和发送前检查授权与消息时效。超时、额度不足和失败均不自动重试，不改为主动推送。发送结果不确定时不会补发。已开始的模型调用可能已消耗用量。
+- `bash scripts/mac-qq.sh --draw-test` 用实际账号试画一张并删除临时文件，会消耗生图用量，不发到 QQ。成功只说明模型和本机文件处理可用，还需在两个窗口测试发图。
+- `bash scripts/mac-qq.sh --draw-off` 关闭 QQ 生图，保留聊天、识图和 OpenClaw 登录。`bash scripts/mac-qq.sh --status` 可核对生图范围。若登录失败，检查安装版本是否支持 [OpenClaw infer image](https://docs.openclaw.ai/cli/infer) 和 OpenAI OAuth，勿把登录凭据粘贴到群里。
+
 ### 识图和本机不限次
 
 先确认 `bash scripts/mac-qq.sh --status` 列出的私聊和群聊可以使用你的模型额度。下列操作分别开启识图、解除鸭仔设置的次数上限。两项设置在重启后保留，已有配对、自动模式和搜索设置不变。

@@ -73,6 +73,8 @@ export class Directory {
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN unlimited INTEGER NOT NULL DEFAULT 0')
     if(!columns.includes('vision'))
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN vision INTEGER NOT NULL DEFAULT 0')
+    if(!columns.includes('drawing'))
+      this.db.exec('ALTER TABLE gpt_policy ADD COLUMN drawing INTEGER NOT NULL DEFAULT 0')
     initFriends(this.db)
     this.personal=new Personal(this.db,this.app)
     this.db.exec('COMMIT')
@@ -159,26 +161,32 @@ export class Directory {
   setGPTMode(mode:GPTMode,now=Date.now()){
     this.configure({mode},now)
   }
-  configure(options:{mode?:GPTMode,group?:number|null,search?:boolean,unlimited?:boolean,vision?:boolean},now=Date.now()){
-    const {mode,group,search,unlimited,vision}=options
+  configure(options:{mode?:GPTMode,group?:number|null,search?:boolean,unlimited?:boolean,vision?:boolean,drawing?:boolean},now=Date.now()){
+    const {mode,group,search,unlimited,vision,drawing}=options
     if(group!=null&&(!Number.isSafeInteger(group)||group<1)) throw Error('gpt group')
     // Replace in one statement so a queued message can never inherit changed access.
-    const change=this.db.prepare(`INSERT OR REPLACE INTO gpt_policy(app,grant_id,cap,since,mode,group_id,search,unlimited,vision)
+    const change=this.db.prepare(`INSERT OR REPLACE INTO gpt_policy(app,grant_id,cap,since,mode,group_id,search,unlimited,vision,drawing)
       SELECT app,grant_id,cap,?,coalesce(?,mode),CASE WHEN ? THEN ? ELSE group_id END,coalesce(?,search),
-        coalesce(?,unlimited),coalesce(?,vision)
+        coalesce(?,unlimited),coalesce(?,vision),
+        CASE WHEN ? IS NOT NULL THEN CASE WHEN ?=0 THEN 0 WHEN group_id IS NULL THEN 1 ELSE 2 END
+             WHEN ? AND group_id IS NOT ? THEN min(drawing,1) ELSE drawing END
       FROM gpt_policy WHERE app=? AND (? IS NULL OR EXISTS
         (SELECT 1 FROM grants WHERE app=? AND id=? AND kind='group'))`)
       .run(now,mode??null,Number(group!==undefined),group??null,search===undefined?null:Number(search),
         unlimited===undefined?null:Number(unlimited),vision===undefined?null:Number(vision),
+        drawing===undefined?null:Number(drawing),Number(!!drawing),Number(group!==undefined),group??null,
         this.app,group??null,this.app,group??null)
     if(!change.changes) throw Error(this.policy()?'gpt group':'no gpt policy')
   }
   policy(now=Date.now()){
-    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,mode,group_id AS groupId,search,unlimited,vision,
+    return this.db.prepare(`SELECT version,grant_id AS id,cap,since,mode,group_id AS groupId,search,unlimited,vision,drawing,
       (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS used,
       (SELECT count(*) FROM gpt_calls WHERE app=? AND at>?) AS searches
       FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,hash(this.app,'search'),now-86400000,this.app) as
-      {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number,unlimited:number,vision:number}|undefined
+      {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number,unlimited:number,vision:number,drawing:number}|undefined
+  }
+  alreadyDrawn(message:string){
+    return !!this.db.prepare('SELECT 1 FROM gpt_calls WHERE digest=? AND app=?').get(hash(this.app,'gpt',message),this.app)
   }
   // Unlimited mode still counts usage and rejects duplicate and unauthorized requests.
   reserveGPT(id:number,version:number,message:string,now:number,service:'gpt'|'search'='gpt'){
