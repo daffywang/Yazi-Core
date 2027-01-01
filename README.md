@@ -2,6 +2,34 @@
 
 A local-first group assistant prototype for Node.js 24. TypeScript runs directly in Node. No dependency installation, external accounts or credentials required for the demo.
 
+## v4.0 · 鸭仔小屋与私人相册
+
+网页版默认只在本机使用。已经有 v3.6、已核对蛤蟆子身份且已关联本人私聊的 Mac，可以把自己的私人版 HTML 或导出的 ZIP 放进下载目录，运行以下命令。
+
+```bash
+cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-v4.sh
+```
+
+脚本会先验证档案和身份。成功后重启 QQ，运行测试及自检，显示状态并打开浏览器。保留终端即可使用网页。Ctrl+C 只关闭这次网页服务，QQ 仍在后台运行。主程序默认沿用本机 Ollama 设置，网页不会调用 GPT、搜索、图片或付费服务。
+
+- **单文件版**　直接用浏览器打开 `Yazi-4.0.html`。可以翻相册、看人物、按关键词搜索、收藏、从卡片开始问答和追问。离线版只能按相册内容回答，不连接 QQ 或模型。文件内含经筛选的私人记录及可选的本机角色图，请勿公开或提交到版本库。
+- **本机版**　再次打开可运行 `bash scripts/mac-qq.sh --life-web`。使用 127.0.0.1 随机端口及临时入口，断开服务或撤销身份关联后需重开。不要转发入口。本机版相册外的问题可交给本机模型。没有设置三视图时显示简笔头像。聊天只留在页内，收藏只在当前浏览器来源保存编号，换端口可能不延续。
+- **QQ**　导入只认已核对并完成关联的蛤蟆子私聊。发「翻翻旧相册」查看数量，接着用地点、人物或物件提问。支持在同一件事里追问「那后来呢」「当时还有谁」。不会把相册作为群聊、其他私聊或远程模型的上下文。原来的 GPT、图像和搜索授权不变，未命中相册的普通 QQ 消息仍按原配置处理。
+
+| 需要做的事 | 在项目目录运行 |
+|---|---|
+| 只读核对 ZIP 或 JSONL | `npm run memory:preview -- "/完整路径/档案.zip"` |
+| 单独导入档案 | `bash scripts/mac-qq.sh --life-install "/完整路径/档案.zip"` |
+| 查看状态 | `bash scripts/mac-qq.sh --status` |
+| 整体替换不同档案 | `bash scripts/mac-qq.sh --life-replace "/完整路径/新档案.zip"` |
+| 删除当前已关联的本机相册副本 | `bash scripts/mac-qq.sh --life-remove` |
+
+**导入和恢复**　安装命令支持已筛选的私人网页、ZIP 和 JSONL。下载目录自动识别 `Yazi_Lifetime_Memory_Archive_v1.zip` 和私人版 HTML，也支持浏览器下载的同名编号副本。多份相同内容只装一次，原始档案一致时优先保留私人版的复述。遇到其他差异会停止，不自动覆盖。也可以把完整路径作为 `mac-v4.sh` 的参数。
+
+- 导出记录必须同时满足 confirmed 与 eligible_for_import 均为 true、visibility 为 private、有来源和依据、属于支持的六类。核对重复编号和替代关系，剔除未通过的引用，按 incident_id 合并同一事件。定稿故事、亲历和角色设定分别保留。个性化复述不作原话或证据。只有旧字段的预检结果不代表已满足正式导入条件。
+- 相册在 Mac 的 QQ 数据目录里以独立表保存。暂停自动记忆时暂停相册读取，取消关联或撤销配对会删除对应副本。相册不进入现有 Cloudflare 同步、自动记忆或加密恢复文件。原 ZIP 和私人网页均含可读明文，请另行私密保管。删除本机副本不会删除下载文件。重新安装可从自己的文件恢复。
+- 本次没有公网入口。不要将本机服务映射到公网。未来如需对外展示，应使用单独的公开材料和独立权限。
+
 ## MacBook Pro · 鸭仔后台常驻
 
 适合在同一台 Mac 上同时使用一个 QQ 群和多个独立的 QQ 私聊。使用腾讯官方 SDK 和本机 Ollama。旧版临时配对没有保存，首次切换需要再扫码、绑定一次。
@@ -48,7 +76,7 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --stop && bash sc
 | `bash scripts/mac-qq.sh --group-at` | 只响应真正的 @ |
 | `bash scripts/mac-qq.sh --group-test` | 用模拟群消息调用本机 Qwen，显示耗时和是否接话，不连接 QQ，不读取现有会话或配置库 |
 
-### v3.6 · 分几条说，记成一件事
+### v3.6 · 分几条说，记成一件事（历史版本）
 
 已有配对的 Mac 可直接更新，保留原群模式、身份、授权和云备份设置。
 
@@ -56,7 +84,7 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --stop && bash sc
 cd ~/Yazi-Core && bash scripts/mac-qq.sh --stop && git pull --ff-only && bash scripts/mac-qq.sh --online && bash scripts/mac-qq.sh --status
 ```
 
-检查「鸭仔 v3.6」「QQ 已连接」。想免 @ 追问，还需要「群成员模式已开启」和普通群消息权限。本版沿用线上记忆服务和 QQ 备用 Worker，备用服务依旧显示 2.4。没有开通 Webhook 的 Mac 继续直连。
+检查「鸭仔 v4.0」「QQ 已连接」。想免 @ 追问，还需要「群成员模式已开启」和普通群消息权限。本版沿用线上记忆服务和 QQ 备用 Worker，备用服务依旧显示 2.4。没有开通 Webhook 的 Mac 继续直连。
 
 #### v3.6 · 合并共同经历
 
@@ -79,7 +107,7 @@ cd ~/Yazi-Core && bash scripts/mac-qq.sh --stop && git pull --ff-only && bash sc
 
 在项目目录运行 `npm run memory:preview -- "$HOME/Downloads/Yazi_Lifetime_Memory_Archive_v1.zip"`，也可以直接指定 JSONL 文件。ZIP 内需有唯一的 `07_Yazi_Memory_Database.jsonl`，放在根目录或英文目录中。限普通 UTF-8 JSONL 16 MiB、5 万条以内，ZIP 最大 128 MiB。
 
-只显示分类计数和每类前 10 个行号，不显示原文，不解压到磁盘、不联网、不写入记忆。逐行检查 memory_id、memory_type、confirmed、source、source_evidence、event、visibility 和 supersedes。重复编号和更正关系的两端保留待核对。缺省按私有处理。待确认、计划、推测、草稿和废弃内容不能成为候选。真实经历与定稿故事分别计数。预检无法核实故事真伪或账号归属，实际导入另行处理。
+只显示分类计数和每类前 10 个行号，不显示原文，不解压到磁盘、不联网、不写入记忆。逐行检查 memory_id、memory_type、confirmed、source、source_evidence、event、visibility 和 supersedes。重复编号和更正关系的两端保留待核对。缺省按私有处理。待确认、计划、推测、草稿和废弃内容不能成为候选。真实经历与定稿故事分别计数。预检无法核实故事真伪或账号归属，v4.0 正式安装使用上文列出的严格筛选条件。
 
 #### v3.5 · 顺着同一件事追问
 

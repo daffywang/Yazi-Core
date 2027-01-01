@@ -1603,3 +1603,38 @@ test('v3.5 timeline reads an embedded outcome before moving to the next distinct
   assert.match(await b.post('owner','那后来呢？'),/拍了合照/)
   assert.match(await b.post('owner','再后来呢？'),/无锡/)
 })
+
+test('v4 the private book is scoped to the initial verified link and never handed to GPT or another window',async t=>{
+  const b=fixture(t)
+  const {parseBook}=await import('../src/lifetime-store.ts')
+  const f=(event:string)=>parseBook(JSON.stringify({memory_id:'Q1',memory_type:'REAL_EVENT',title:'郊外散步',
+    participants:['鸭仔','师傅猫'],event,source:'仅测试',source_evidence:'仅测试',eligible_for_import:true,
+    visibility:'private',confirmed:true,keywords:['郊外'],recall_triggers:['植物园']}))
+  const book=f('鸭仔到植物园找蓝风铃。')
+  assert.throws(()=>b.admin.installLife(book),/life-link/)
+  await b.pin()
+  await b.link()
+  assert.equal(b.admin.installLife(book),'installed')
+  assert.equal(b.admin.installLife(book),'unchanged')
+  assert.throws(()=>b.admin.installLife(f('鸭仔去植物园找花。')),/life-replace/)
+  b.restart()
+  const ask='还记得去植物园的事吗？'
+  assert.match(await b.post('owner',ask),/蓝风铃/)
+  assert.match(await b.post('owner','当时还有谁？'),/师傅猫/)
+  assert.equal(b.cloud.length,0)
+  assert.equal(b.admin.memorySummary(1).total,0)
+  assert.doesNotMatch(await b.post('second',ask),/蓝风铃/)
+  assert.doesNotMatch(await b.post('b','鸭仔，'+ask),/蓝风铃/)
+  assert.doesNotMatch(JSON.stringify([b.cloud,b.inputs]),/蓝风铃/)
+  await b.post('owner','暂停自动记忆')
+  assert.equal(b.admin.life(),undefined)
+  assert.doesNotMatch(await b.post('owner',ask),/蓝风铃/)
+  await b.post('owner','开启自动记忆')
+  assert.match(await b.post('owner',ask),/蓝风铃/)
+  const pending=b.admin.friend(1,'owner',false).plan(ask,'e',Date.now())!
+  await b.post('owner','取消关联')
+  assert.equal(pending.valid!(),false)
+  await b.link()
+  assert.equal(b.admin.life(),undefined)
+  assert.doesNotMatch(await b.post('owner',ask),/蓝风铃/)
+})

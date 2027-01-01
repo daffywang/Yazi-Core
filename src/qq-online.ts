@@ -1,3 +1,5 @@
+import { chooseBook } from './lifetime-store.ts'
+import { lifeStats } from './lifetime.ts'
 import {policyDigest} from './relay-auth.ts'
 import {openRelay,standbyURL,policyChanged,retireRelay,diagnose} from './qq-relay.ts'
 import { cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
@@ -22,7 +24,7 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v3.6'
+const release='鸭仔 v4.0'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -267,6 +269,24 @@ async function main(){
     console.log(ok?'已停用旧接管配置并清空云端短期对话。':'未能确认停用旧接管配置。请在 QQ 停止回调，并从备用 Worker 移除两个 Secret。')
   }
   try{
+    if(command==='--life-install'||command==='--life-replace'){
+      const book=chooseBook(process.argv[3])
+      const state=access.installLife(book,command==='--life-replace')
+      console.log(state==='unchanged'?'相同档案已安装，未重复写入。':'本机私有档案已安装。',book.rows.length+' 条 · '+lifeStats(book.rows).scenes+' 段经历与故事 · 不发到群里。')
+      return
+    }
+    if(command==='--life-remove'){
+      access.life(true)
+      console.log('已移除当前关联的本机历史档案。原始文件与自动记忆保留。')
+      return
+    }
+    if(command==='--life-web'){
+      const book=access.life()
+      if(!book)throw Error('life-none')
+      const {openBook}=await import('./lifetime-web.ts')
+      await openBook(book,()=>access.life()?.key,sheets.load,ollama(fetch,'qq'))
+      return
+    }
     if(command==='--why'){
       console.log(release,'· 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
       for(const g of access.list()){
@@ -467,6 +487,11 @@ async function main(){
       for(const line of access.modelSummary(g.id)) console.log('  近 24 小时 · '+line)
     }
     cloudStatus(access.cloud)
+    const archive=access.life()
+    if(archive){
+      const s=lifeStats(archive.rows)
+      console.log('私有相册 · '+s.total+' 条 · '+s.scenes+' 段经历与故事 · 仅已关联的蛤蟆子私聊和本机网页 · 不上传')
+    }else console.log('私有相册 · 未启用或已暂停。')
     console.log('聊天语气 · 按已核对身份调整 · 可说「先听我说」或「照平常聊吧」')
     console.log('共同经历 · 本机按同行人查找 · 可问「我和师傅猫有哪些共同回忆？」')
     console.log('倾听 · 发「我分几条说」或「等我说完再回」。最后一段可以直接接「大概就是这样」或「你怎么看？」。')
@@ -486,6 +511,13 @@ async function main(){
 }
 
 const errors:Record<string,string>={
+  'life-file':'下载目录未找到档案。请在 --life-install 后给出 ZIP、JSONL 或鸭仔离线网页的完整路径。',
+  'life-link':'请先核对蛤蟆子的群身份，完成本人私聊关联。未导入历史记忆。',
+  'life-replace':'已有不同档案，未覆盖。核对文件后可用 --life-replace 加文件路径整体替换。',
+  'life-conflict':'候选档案或替代关系存在冲突。请指定单个已核对的文件。未写入。',
+  'life-invalid':'档案格式或内容校验未通过，未写入。',
+  'life-empty':'没有明确确认为私有且允许导入的条目。',
+  'life-none':'未找到当前可用的私有相册，请检查身份关联、自动记忆开关及导入情况。',
   handoff:'自动接管未连通。请确认已配置最新授权、同一 QQ 机器人密钥且平台回调验证已通过。未启动直连。',
   'standby-config':'请先停止 QQ 后台，在本机交互式终端中操作。',
   'handoff-identity':'本机和云端的授权或时钟不一致，请检查系统时间及接管配置。',

@@ -10,3 +10,6 @@ coverage/
 Yazi-Cast-*.zip
 Yazi-Cast-*/
 *.yazi
+Yazi_Lifetime_Memory_Archive*
+Yazi-4.0*.html
+07_Yazi_Memory_Database.jsonl

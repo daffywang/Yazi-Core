@@ -1,3 +1,5 @@
+import {personalBook} from './lifetime-store.ts'
+import {recallLife} from './lifetime.ts'
 import {continuation,mergeEpisode,noSave} from './episode-merge.ts'
 import {characterFollowUp,characterAnswer} from './story-followup.ts'
 import { reminisce } from './memory-voice.ts'
@@ -102,6 +104,9 @@ export function roster(db:DatabaseSync,id:number){
   }
 }
 
+// Pointers expire with the process. Unlike automatic notes this separate
+// operator-owned book must never enter the shared conversation or cloud.
+const bookFocus=new WeakMap<DatabaseSync,Map<number,{key:string,id:string,at:number}>>()
 export class Friend{
   private db:DatabaseSync
   private scope:[number,string]
@@ -117,7 +122,29 @@ export class Friend{
   listeningSession(now:number){
     if(this.voice.pending(this.scope,now))return this.voice.thread(this.scope,this.verifiedRole(),now)
   }
-  endStory(){forgetStory(this.db,this.scope)}
+  endStory(){
+    forgetStory(this.db,this.scope)
+    if(!this.group)bookFocus.get(this.db)?.delete(this.scope[0])
+  }
+  private recallBook(text:string,now:number):Action|undefined{
+    if(this.group||this.profile()?.paused||this.listeningSession(now)?.waiting||
+      /^(?:查回忆|更正|忘记|删除|暂停|清空|本地[：:]|我的自动记忆|你还记得我喜欢)/.test(text))return
+    const [id,sender]=this.scope
+    const book=personalBook(this.db,id,sender)
+    if(!book)return
+    const cursors=bookFocus.get(this.db)??new Map()
+    const last=cursors.get(id)
+    const focus=last&&last.key===book.key&&now>=last.at&&now-last.at<120000?last.id:undefined
+    const match=recallLife(book.rows,text,focus)
+    if(!match)return
+    const valid=()=>personalBook(this.db,id,sender)?.key===book.key
+    return {kind:'recall',run:()=>match.text,valid,sent:()=>{
+      if(!valid())return
+      forgetStory(this.db,this.scope)
+      cursors.set(id,{key:book.key,id:match.id,at:now})
+      bookFocus.set(this.db,cursors)
+    }}
+  }
   private profile(){return this.db.prepare('SELECT name,paused,revision FROM friends WHERE grant_id=? AND member=?').get(...this.scope) as Profile|undefined}
   private links(){return linkedMemory(this.db,this.scope,this.group)}
   private contacts(){
@@ -414,6 +441,8 @@ export class Friend{
       return local('哎呀，'+(this.verifiedRole()??'')+'别生我的气嘛。刚才哪句话惹你不开心了？我好好听。','persona')
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
+    const memory=this.recallBook(line,now)
+    if(memory)return memory
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
     const follow=characterFollowUp(line)
     if(follow){

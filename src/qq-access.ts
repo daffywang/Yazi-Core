@@ -1,3 +1,4 @@
+import {initBook,installBook,operatorBook,type Book} from './lifetime-store.ts'
 import { VoiceTurns } from './voice.ts'
 import type { QueueStatus } from './group-queue.ts'
 import { paths, reasons, type Path, type Reason } from './reply-reasons.ts'
@@ -103,10 +104,13 @@ export class Directory {
     if(!columns.includes('drawing'))
       this.db.exec('ALTER TABLE gpt_policy ADD COLUMN drawing INTEGER NOT NULL DEFAULT 0')
     initFriends(this.db)
+    initBook(this.db)
     this.personal=new Personal(this.db,this.app)
     this.cloud=new MemoryCloud(this.db,this.app)
     this.db.exec('COMMIT')
   }
+  installLife(book:Book,replace=false){return installBook(this.db,this.app,book,replace)}
+  life(remove=false){return operatorBook(this.db,this.app,remove)}
   close(){this.voice.close();this.db.close()}
   list(){
     return this.db.prepare('SELECT id, kind, created FROM grants WHERE app=? ORDER BY id').all(this.app) as Grant[]
