@@ -83,7 +83,7 @@ export function install(root:string,model:string){
 }
 
 export const states={
-  starting:'正在启动',connecting:'QQ 连接中或正在重连',online:'QQ 已连接',
+  policy:'本机与云端授权不一致，请重新配置接管',starting:'正在启动',connecting:'QQ 连接中或正在重连',online:'QQ 已连接',
   model:'本地 Ollama 或模型未就绪',keychain:'无法读取钥匙串中的 QQ 授权',
   offline:'QQ 未连接，请检查网络和机器人授权',error:'后台启动失败，请检查本地存储和运行环境',
   stale:'尚未收到近期状态，请稍后再查'

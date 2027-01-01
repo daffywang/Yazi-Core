@@ -119,3 +119,27 @@ test('unapproved windows, apparent aliases, irrelevant conversation and sensitiv
   access.configure({group:null})
   assert.equal(access.standbyPolicy('testapp').group,undefined)
 })
+
+test('automatic Webhook passes original signed image event once, suppresses foreign members and leaves cloud chat unused',async t=>{
+  const {env,policy,send,calls,models,secret,db}=setup(t)
+  const {verifiedEvent}=await import('../src/qq-relay.ts')
+  const routed:any[]=[]
+  env.YAZI_ROOMS=JSON.stringify({...policy,auto:true})
+  Object.assign(env,{HUB:{getByName:()=>({
+    dispatch:async(msg:any,packet:any)=>{
+      routed.push([msg,verifiedEvent(packet,secret)])
+      return 'mac'
+    }
+  })}})
+  const frame=fake('camera','鸭仔，看看这张图')
+  Object.assign(frame.d,{attachments:[{content_type:'image/png',url:'https://example.test/one.png'}]})
+  assert.equal((await send(frame)).status,200)
+  await send(frame)
+  await send(fake('other','鸭仔，你好','stranger'))
+  assert.equal(routed.length,1)
+  assert.equal(routed[0][0].attachment,true)
+  assert.deepEqual(routed[0][1],frame)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM receipts WHERE state='mac'").get()?.n,1)
+  assert.equal(models.length,0)
+  assert.equal(calls.length,0)
+})

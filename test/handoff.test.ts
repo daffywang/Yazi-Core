@@ -1,0 +1,122 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { ed25519Sign } from '@tencent-connect/qqbot-nodejs/protocol'
+import { Directory } from '../src/qq-access.ts'
+import { openRelay, policyChanged, retireRelay, verifiedEvent } from '../src/qq-relay.ts'
+import { policyDigest, authenticate, retirement } from '../src/relay-auth.ts'
+const {Dispatch}=await import('../cloud/'+'dispatch.mjs')
+const {handle}=await import('../cloud/'+'standby.mjs')
+
+class Socket extends EventTarget{
+  sent:string[]=[]
+  readyState=1
+  send(s:string){this.sent.push(s)}
+  post(data:string){this.dispatchEvent(new MessageEvent('message',{data}))}
+  close(){this.readyState=3}
+}
+test('Mac verifies the signed event and live permissions after accepting an opaque offer',async t=>{
+  const access=new Directory(':memory:','app')
+  const creds={appId:'app',appSecret:randomBytes(18).toString('hex')}
+  const now=Date.now()
+  assert.equal(access.relayed(),false)
+  access.redeem('dm','owner',access.issue('dm',now),now)
+  access.enableGPT(1,20,now)
+  const p=access.standbyPolicy('app')
+  const digest=policyDigest(p)
+  access.setRelay(digest)
+  assert.equal(policyChanged(access,'app'),false)
+  const ws=new Socket(),seen:any[]=[]
+  const relay=openRelay(creds,access,async(type,d)=>{seen.push([type,d])},()=>{},(url,protocols)=>{
+    assert.match(url,/^wss:.*\/relay$/)
+    assert.equal(protocols[0],'yazi22')
+    assert.ok(authenticate(creds.appSecret,p,protocols[1]))
+    assert.ok(!authenticate(creds.appSecret,p,protocols[1],now+120000))
+    assert.ok(!protocols.join().includes(creds.appSecret))
+    return ws as unknown as WebSocket
+  })
+  t.after(()=>{relay.close();access.close()})
+  const time=String(Math.floor(now/1000))
+  const d={id:'1',content:'你在吗',author:{user_openid:'owner'}}
+  const body=JSON.stringify({op:0,t:'C2C_MESSAGE_CREATE',d})
+  const signature=ed25519Sign(creds.appSecret,Buffer.from(time+body))
+  const packet={type:'event',id:'a',body,time,signature}
+  assert.equal(verifiedEvent(packet,creds.appSecret,now+125000),undefined)
+  const offer=(id:string)=>ws.post(JSON.stringify({type:'offer',id}))
+  offer('a')
+  assert.equal(ws.sent.length,0)
+  ws.post('connected')
+  ws.post(JSON.stringify(packet))
+  assert.equal(seen.length,0)
+  offer('a')
+  ws.post(JSON.stringify({...packet,body:body+' '}))
+  assert.equal(seen.length,0)
+  offer('b')
+  ws.post(JSON.stringify({...packet,id:'b'}))
+  ws.post(JSON.stringify({...packet,id:'b'}))
+  assert.deepEqual(seen,[['C2C_MESSAGE_CREATE',d]])
+  relay.health(false)
+  offer('c')
+  assert.equal(JSON.parse(ws.sent.at(-1)!).type,'skip')
+  relay.health(true)
+  offer('d')
+  assert.equal(JSON.parse(ws.sent.at(-1)!).type,'ready')
+  access.revoke(1)
+  assert.equal(policyChanged(access,'app'),true)
+  ws.post(JSON.stringify({...packet,id:'d'}))
+  offer('e')
+  assert.equal(JSON.parse(ws.sent.at(-1)!).type,'deny')
+  assert.equal(seen.length,1)
+  assert.ok(await retireRelay(creds,digest,async(url,opts)=>{
+    assert.match(String(url),/\/retire$/)
+    const wire=new Headers(opts?.headers).get('Authorization')!.slice(7)
+    assert.ok(!authenticate(creds.appSecret,p,wire))
+    assert.ok(authenticate(creds.appSecret,retirement(digest),wire))
+    return new Response(null,{status:204})
+  }))
+  access.clear()
+  assert.equal(access.relayed(),false)
+})
+test('dispatch expiry, wrong socket, rejected offers and late acknowledgments never release a second packet',async()=>{
+  const d=new Dispatch(15),ws=new Socket()
+  const send=(type:string,socket=ws)=>d.message(socket,JSON.stringify({type,id:JSON.parse(ws.sent.at(-1)!).id}))
+  const a=d.offer(ws,{body:'one'})
+  send('ready',new Socket())
+  assert.equal(await a,'offline')
+  send('ready')
+  assert.equal(ws.sent.length,1)
+  const b=d.offer(ws,{body:'two'})
+  send('skip')
+  assert.equal(await b,'offline')
+  const c=d.offer(ws,{body:'three'})
+  send('deny')
+  assert.equal(await c,'denied')
+  const e=d.offer(ws,{body:'four'})
+  send('ready')
+  assert.equal(await e,'mac')
+  send('ready')
+  assert.deepEqual(ws.sent.map(item=>JSON.parse(item).body).filter(Boolean),['four'])
+  const f=d.offer(ws,{body:'five'})
+  d.closed(ws)
+  assert.equal(await f,'offline')
+  assert.equal(d.pending.size,0)
+})
+test('only the same speaker queues behind a pending turn, and a failed send releases the queue',async()=>{
+  const d=new Dispatch(),order:string[]=[]
+  let release!:()=>void
+  const gate=new Promise<void>(r=>{release=r})
+  const a=d.serial('frog',async()=>{await gate;order.push('first');throw Error('failure')}).catch(()=>{})
+  const b=d.serial('frog',()=>order.push('second'))
+  await d.serial('cat',()=>order.push('other'))
+  assert.deepEqual(order,['other'])
+  release()
+  await Promise.all([a,b])
+  assert.deepEqual(order,['other','first','second'])
+  assert.equal(d.queues.size,0)
+})
+test('missing coordination binding cannot silently fall back to an independent QQ sender',async()=>{
+  const p={appId:'app',auto:true,route:'a'.repeat(32),dm:'3'.repeat(64)}
+  const req=new Request('https://example.test/qq/'+p.route,{method:'POST',body:'{}'})
+  const result=await handle(req,{QQ_APP_SECRET:randomBytes(22).toString('hex'),YAZI_ROOMS:JSON.stringify(p)},{})
+  assert.equal(result.status,503)
+})

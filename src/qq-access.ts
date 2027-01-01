@@ -36,6 +36,7 @@ export class Directory {
         peer TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(app,kind,peer)
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_room ON grants(app) WHERE kind='group';
+      CREATE TABLE IF NOT EXISTS qq_relay (app TEXT PRIMARY KEY,digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS group_rules (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         grant_id INTEGER NOT NULL UNIQUE REFERENCES grants(id) ON DELETE CASCADE,
@@ -228,6 +229,12 @@ export class Directory {
       FROM gpt_policy WHERE app=?`).get(this.app,now-86400000,hash(this.app,'search'),now-86400000,this.app) as
       {version:number,id:number,cap:number,since:number,mode:GPTMode,used:number,groupId:number|null,search:number,searches:number,unlimited:number,vision:number,drawing:number}|undefined
   }
+  relayDigest(){return this.db.prepare('SELECT digest FROM qq_relay WHERE app=?').get(this.app)?.digest as string|undefined}
+  relayed(){return !!this.relayDigest()}
+  setRelay(digest?:string){
+    if(digest)this.db.prepare('INSERT OR REPLACE INTO qq_relay VALUES(?,?)').run(this.app,digest)
+    else this.db.prepare('DELETE FROM qq_relay WHERE app=?').run(this.app)
+  }
   // Explicitly exported once on the stopped Mac. No raw peer IDs, notes,
   // linking codes, access tokens, or data from an unapproved channel.
   standbyPolicy(appId:string){
@@ -261,6 +268,7 @@ export class Directory {
   }
   clear(){
     // Removing pairings must not let a later fresh install overwrite a backup.
+    this.setRelay()
     this.db.prepare('DELETE FROM cloud_state WHERE app=?').run(this.app)
     this.db.prepare('DELETE FROM gpt_calls WHERE app IN (?,?)').run(this.app,hash(this.app,'search'))
     this.db.prepare('DELETE FROM invites WHERE app=?').run(this.app)

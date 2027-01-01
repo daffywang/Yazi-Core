@@ -48,18 +48,55 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --stop && bash sc
 | `bash scripts/mac-qq.sh --group-at` | 只响应真正的 @ |
 | `bash scripts/mac-qq.sh --group-test` | 用模拟群消息调用本机 Qwen，显示耗时和是否接话，不连接 QQ，不读取现有会话或配置库 |
 
-### v2.1 · 回忆接话、人物关系和云端文字备用服务
+### v2.2 · 人物关系和 Mac 离线接管
 
-#### 升级现有 Mac
-
-已登记云备份的主机在项目目录运行以下命令。最后一行先同步，再从 D1 和 R2 取回当前版本，在本机分别解密并与本机记忆比对。只用本机的用户执行第一行即可。首次启用云备份参见下方 v2.0 说明。
+现有用户按下面的命令升级。默认沿用 QQ 直连，不会把 QQ 回调切到云端。已开通加密备份的 Mac 可以接着执行第二行，分别从 D1 和 R2 取回快照，在本机解密核对。原有配对、人物身份、三视图、恢复密钥和备份登记继续使用。首次启用备份见 v2.0。
 
 ```bash
 cd ~/Yazi-Core && bash scripts/mac-qq.sh --stop && git pull --ff-only && bash scripts/mac-qq.sh --online && bash scripts/mac-qq.sh --status
 bash scripts/mac-qq.sh --cloud-sync && bash scripts/mac-qq.sh --cloud-verify
 ```
 
-原有身份、私聊关联、配对、保密设置、三视图和恢复密钥保留。升级自动给以前保存的经历补建索引。初次更新数据库可能多用一点时间。已有恢复密钥仍应在个人密码管理器独立保存。
+#### 让鸭仔说说它记得的变化
+
+| 在私聊里问，或在群里加上「鸭仔，」 | Mac 在线时的回答依据 |
+|---|---|
+| 我们是怎么慢慢熟起来的？ | 从最早、最近保存的经历中举例。保留蛤蟆子是发小、师傅猫是好朋友的设定，记录少时会告诉你 |
+| 我们最近常聊什么？ | 查最近三条已保存经历。同一主题至少有两条不同记录，保存时间相隔至少 24 小时，才会说反复提起 |
+| 你觉得我最近和以前有什么变化？ | 从最早和最新各至多三条经历中找话题变化。两段不重叠，每段都要有重复证据。资料不足时只举例，不猜性格和感情 |
+| 今天又想去跑圈了 | 符合联想条件时，鸭仔可以接着以前的卡丁车经历聊圈速。火锅、合影也有对应的追问 |
+
+记录时间与实际发生时间可能不同。选取三条用于比较不会截断长期记忆。本人已关联的私聊可联想本人在群里说过的事。群里分析变化只引用当前成员在该群保存的经历。暂停记忆、取消关联或删除相应记录后，下一次会重新判断。自动记忆只收录可识别的部分经历，用户可发「我的自动记忆」检查。
+
+#### 可选的 QQ 自动接管
+
+**适用条件**　先确认同一个 QQ 机器人能在 QQ 开放平台使用官方 Webhook，并且你掌握它的 AppSecret。只有扫码登录或只开了云备份时，请继续用直连。回调启用后，平台投递的原消息会先到 Cloudflare，含普通群消息和图片附件信息。请先让参与者了解数据流和可用范围。直连与 Webhook 不可并行。
+
+1. 在 Mac 运行 `bash scripts/mac-qq.sh --stop && bash scripts/mac-qq.sh --handoff-config`。终端会显示专属回调地址，剪贴板中是已授权范围的配置。不要公开截图、地址、凭据或配置。
+2. 在自己的 Cloudflare 账户打开 `yazi-qq-standby` 的设置。在「变量和机密」中以 **Secret** 类型保存 `YAZI_ROOMS`（粘贴剪贴板里的完整内容）和 `QQ_APP_SECRET`（同一机器人的官方 AppSecret）。部署设置并清空剪贴板。备份服务 `yazi-memory-v2` 保持原样，无需恢复密钥。
+3. QQ 开放平台将事件接收方式切到 Webhook，填入终端显示的专属地址。选择私聊 `C2C_MESSAGE_CREATE`、群 @ `GROUP_AT_MESSAGE_CREATE`，需要普通群消息时还要有 `GROUP_MESSAGE_CREATE` 权限。等平台验证通过，再运行下面的命令。
+
+```bash
+bash scripts/mac-qq.sh --handoff-on && bash scripts/mac-qq.sh --status
+```
+
+看到「QQ 已连接」和「QQ 自动接管」后，用获准账号实际发一条消息确认。可用 `--standby-status` 检查服务配置，最终以平台验证及真实消息为准。连通检查失败时不会自动改成直连。登录自启和下次 `--online` 会沿用已选模式。
+
+**消息走向与可用范围**
+
+- 自动模式只接收导出时 GPT 授权的本人私聊和授权群中已核对的成员。新增私聊、配对或重新核对角色请先恢复直连。未核对成员、引用、非文字消息和平台没有投递的普通群消息可能没有回复。
+- Mac 向 Worker 建立出站连接，不要求 Mac 对外开放端口。云端先发不带正文的询问。Mac 在 1.8 秒内确认就绪后收到原始签名事件，复核签名并走本机原有处理流程。Mac 上的 GPT、识图、画图、网页搜索和长期记忆继续按原授权工作。确认交接后即使断网，云端也不重发该条。若等不到回复，可重新问一次。
+- Mac 离线、未就绪或询问超时，云端可用 Workers AI 的 Llama 3.3 回答一般文字问题，经 AI Gateway 处理，可能消耗账户用量。云端没有 Mac 的 GPT 登录、图库、解密密钥、长期记忆或网络搜索工具。在群里可用 @ 或按群设置用「鸭仔，」点名。同一成员两分钟内用「那」「继续」等开头可接着追问。没有主动推送。
+- 云端只将模型回答且发送成功的文字问答用作上下文。按窗口和发言人隔离，每人每窗口最多四轮，每轮十分钟，应用层加密保存在协调对象中，超时后停止引用并安排清理。Worker 能在回答时解密这些短期问答。发「清空上下文」可清除自己的当前窗口云端对话，群里请 @ 或点名。Mac 再接手该成员的下一条消息时也会清除。两个处理端不互传聊天记录。D1 仅记录去重摘要、时间、状态，每小时清理超过一天的记录。
+- `--stop` 只停 Mac 后台，已启用的云端仍可回复。要验证切换，可在 Mac 停止后私聊提出一道普通问题再追问，然后用 `--online` 恢复，并试一次本机专属功能。请检查每条只回复一次。
+
+**撤销和切回**　先在 QQ 停用回调。运行 `bash scripts/mac-qq.sh --stop && bash scripts/mac-qq.sh --handoff-off` 请求停用旧策略、清空云端短期对话并在本机选回直连。移除备用 Worker 上的两个 Secret，恢复 QQ 原事件接收方式，再运行 `bash scripts/mac-qq.sh --online`。如果启用中途失败，也按此顺序恢复。
+
+Mac 检测到已授权的群、账号、点名权限或核对身份变化时，会尝试撤销旧策略。断网时撤销可能延迟，变更权限请先在平台停用回调。重新开通必须导出新配置并更新 QQ 回调地址。原有 v2.1 手动模式另见下文。
+
+**部署与测试**　入口 `cloud/edge.mjs` 引用 `cloud/standby.mjs`、`cloud/dispatch.mjs`、`cloud/conversation.mjs` 及共享 TypeScript 模块。启用 `nodejs_compat`。绑定独立 D1 `RECEIPTS`（见 `cloud/standby.sql`）、Workers AI `AI` 和 Durable Object `HUB`，首次迁移 `v22` 创建 SQLite 类 `QQCoordinator`。清理计划 `37 * * * *`。不要绑定备份用的 D1 或 R2。自建实例需更改 Mac 端 `src/qq-relay.ts` 的服务域名和备用端 Gateway 名称。项目根目录运行 `npm test`。独立的 Worker 运行时测试可用 `(cd cloud/integration && npm install && npm test)`，使用测试凭据与模拟发送，不需要连接真实 QQ。
+
+### v2.1 · 回忆接话、人物关系和手动备用服务
 
 #### 在 QQ 上试用
 
@@ -75,11 +112,11 @@ bash scripts/mac-qq.sh --cloud-sync && bash scripts/mac-qq.sh --cloud-verify
 
 **检索**　由 40 组扩展到 96 组通用主题，包括相册、游乐园、烘焙、海洋馆、赛道、旅行、节日等。已将 Workers AI 和 Vectorize 计算的通用主题邻近结果随代码提供，Mac 离线时也可使用。v2.0 仍读旧图。新图按批生成，版本切换后只重建本机派生索引。不会把专属地名、当前问句、往事正文或个人向量交给云端索引。相似匹配可能遗漏，具体关键词更可靠。
 
-#### 可选的云端文字模式
+#### 仅限 v2.1 手动切换的云端文字模式
 
 单独部署的 Worker `yazi-qq-standby` 支持 QQ 官方 Webhook。需要有能配置回调的同一 QQ 机器人和对应 AppSecret。普通 Mac 更新、云备份登记不会启用 Webhook。只想继续使用完整 Mac 模式时，保持现状即可。
 
-- 两个模式需要手动切换。同一机器人只运行一种接收方式。Mac 离线前可切到云端文字模式。仅配置了备用服务但未切换 QQ 回调时，Mac 停机后不会自动接管。
+- 使用旧命令 `--standby-config` 导出时需要手动切换。同一机器人只运行一种接收方式。Mac 离线前可切到云端文字模式。仅配置了备用服务但未切换 QQ 回调时，Mac 停机后不会自动接管。
 - 沿用配置导出时的 GPT 本人私聊及已授权群中的已核对账号。群里仅响应 @ 或按原群设置允许的句首「鸭仔，…」。未核对的群友、未配对窗口和普通闲聊不调用模型。私聊识别对应的已关联角色。
 - 备用模式使用 Cloudflare Workers AI 的 Llama 3.3，经 AI Gateway 处理获准的单条文字。可能消耗 Cloudflare 用量。请先告知参与人。QQ 投递的原事件会到达该 Worker。正文不写入本项目的 D1，去重表只留摘要、时间与状态，每小时清理超过一天的条目。关闭 Worker 观测日志和 Gateway 请求日志采集。
 - 云端文字模式没有 Mac 上的解密密钥、历史上下文、GPT 登录、记忆读取和写入、识图、生图或网页工具。不会推送。恢复 Mac 后不能自动补录值班期间的对话。服务端对原始请求验签，对签名时间、事件类型、窗口和账号做检查，仅向原会话被动回复同一消息一次。
@@ -93,7 +130,7 @@ bash scripts/mac-qq.sh --cloud-sync && bash scripts/mac-qq.sh --cloud-verify
 4. 部署配置，在 QQ 开放平台填写终端显示的完整回调地址，按需订阅 C2C_MESSAGE_CREATE、GROUP_AT_MESSAGE_CREATE 和已获许可的 GROUP_MESSAGE_CREATE。核对回调验证通过后，再用本人私聊和已核对的群成员各发一次「我是谁」。检查没有重复回复。不要在回调未成功时关掉唯一能访问配置的设备。
 5. 切回 Mac 时，先停用 Webhook 并恢复 QQ 原事件接收方式，移除备用 Worker 的两个 Secret，再运行 `bash scripts/mac-qq.sh --online`。如果未完成开通，可直接恢复原 QQ 接收方式并重启 Mac 后台。
 
-部署文件为 `cloud/standby.mjs`、`src/character.ts`、`src/sensitive.ts`。打包时启用 nodejs_compat，绑定独立 D1 `RECEIPTS`（表结构见 `cloud/standby.sql`）和 Workers AI `AI`。清理任务为 `37 * * * *`。不要绑定备份用的 D1 或 R2。自建实例需同时更改 Mac 脚本所用服务域名和相应 Gateway 名称。
+当前版本的部署入口和绑定见 v2.2 的部署与测试说明。
 
 ### v2.0 · 自动联想、关系变化和 Cloudflare 备份
 

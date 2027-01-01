@@ -1,3 +1,5 @@
+import {policyDigest} from './relay-auth.ts'
+import {openRelay,standbyURL,policyChanged,retireRelay} from './qq-relay.ts'
 import { cloudCommand,cloudStatus,scheduleCloud } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
@@ -108,6 +110,51 @@ async function run(creds:{appId:string,appSecret:string},access:Directory){
   power.on('error',()=>{})
   power.unref()
   const bot=new QQBot({...creds,markdownSupport:false})
+  if(access.relayed()){
+    // Outbound QQ REST only. Never open the direct QQ event socket in this mode.
+    const hub=combined({app:creds.appId,access,model:ollama(fetch,'qq'),generate:openClawArt(),sheets:sheets.load,
+      deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
+      send:(to,answer)=>bot.sendText(to,answer)})
+    let closed=false,relay:ReturnType<typeof openRelay>|undefined
+    let lastOpen=0,modelOK=true
+    const quit=new AbortController()
+    const stop=()=>{closed=true;quit.abort();relay?.close()}
+    process.once('SIGTERM',stop)
+    process.once('SIGINT',stop)
+    const timer=setInterval(async()=>{
+      void hub.check().catch(()=>{})
+      const ok=await modelReady().catch(()=>false)
+      modelOK=ok
+      if(!closed&&!ok&&Date.now()-lastOpen>=60000){lastOpen=Date.now();openOllama()}
+      if(!closed)relay?.health(ok)
+    },20000)
+    try{
+      let retry=1000,retired=false
+      while(!closed){
+        if(policyChanged(access,creds.appId)){
+          report('policy')
+          if(!retired)retired=await retireRelay(creds,access.relayDigest()!)
+          await sleep(30000,undefined,{signal:quit.signal}).catch(()=>{})
+          continue
+        }
+        report('connecting')
+        try{
+          relay=openRelay(creds,access,(type,data)=>hub.receive(type,data),report)
+          relay.health(modelOK)
+          const connected=await relay.done
+          retry=connected?1000:Math.min(30000,retry*2)
+        }catch{report('policy');retry=30000}
+        if(!closed)await sleep(retry,undefined,{signal:quit.signal}).catch(()=>{})
+      }
+    }finally{
+      clearInterval(timer)
+      process.off('SIGTERM',stop)
+      process.off('SIGINT',stop)
+      hub.close()
+      report('offline')
+    }
+    return
+  }
   try{await serve(bot,access,report)}catch{throw Error('offline')}
 }
 
@@ -159,7 +206,6 @@ function chooseCast(reason:string){
   }catch{throw Error('cast picker')}
 }
 
-const standbyURL='https://yazi-qq-standby.yazi-studio-6d7e87.workers.dev'
 async function main(){
   if(process.platform!=='darwin') throw Error('platform')
   process.umask(0o077)
@@ -169,6 +215,7 @@ async function main(){
     if(!res.ok) throw Error('standby-status')
     const state=await res.json()
     if(state.service!=='yazi-qq-standby') throw Error('standby-status')
+    if(state.automatic)console.log('已配置自动接管，Mac 连接情况以本机 --status 为准。')
     console.log(state.configured?'云端文字服务已配置。请在 QQ 验证回调和回复。':'云端文字服务可用，尚未配置 QQ 回调凭据。')
     return
   }
@@ -184,7 +231,7 @@ async function main(){
     return
   }
   if(worker) report('starting')
-  const setup=command==='--online'||command==='--relink'
+  const setup=command==='--online'||command==='--relink'||command==='--handoff-on'
   const running=!worker&&loaded()
   if(running&&(command==='--forget'||command==='--relink')) throw Error('running')
   if(command==='--status'||(setup&&running))
@@ -202,16 +249,38 @@ async function main(){
       throw Error('keychain')
     })
   const access=new Directory(db,creds.appId)
+  const retireOld=async()=>{
+    const digest=access.relayDigest()
+    if(!digest)return
+    const ok=await retireRelay(creds,digest)
+    console.log(ok?'已停用旧接管配置并清空云端短期对话。':'未能确认停用旧接管配置。请在 QQ 停止回调，并从备用 Worker 移除两个 Secret。')
+  }
   try{
-    if(command==='--standby-config'){
+    if(command==='--handoff-off'){
+      if(running)throw Error('running')
+      if(access.relayed())await retireOld()
+      access.setRelay()
+      console.log('已选择本机直连。确认 QQ 回调已关闭，再用 --online 启动。')
+      return
+    }
+    if(command==='--handoff-on'){
+      if(running)throw Error('running')
+      const digest=policyDigest(access.standbyPolicy(creds.appId))
+      const probe=openRelay(creds,access,async()=>{},()=>{},undefined,true)
+      if(!await probe.done)throw Error('handoff')
+      if(digest!==policyDigest(access.standbyPolicy(creds.appId)))throw Error('handoff')
+      access.setRelay(digest)
+    }
+    if(command==='--standby-config'||command==='--handoff-config'){
       if(running) throw Error('running')
       if(!process.stdin.isTTY) throw Error('standby-config')
-      const policy=access.standbyPolicy(creds.appId)
+      const policy={...access.standbyPolicy(creds.appId),auto:command==='--handoff-config'}
       execFileSync('/usr/bin/pbcopy',[],{input:JSON.stringify(policy),stdio:['pipe','ignore','ignore']})
       console.log('仅供 Cloudflare 的 YAZI_ROOMS 密文变量使用。配置已复制，含授权私聊及 '+(policy.group?.members.length??0)+' 位已核对群友。')
       console.log('在备用 Worker 单独配置 QQ_APP_SECRET。不要把密钥、配置或回调地址发到聊天。')
       console.log('QQ 回调地址 '+standbyURL+'/qq/'+policy.route)
-      console.log('启用后，文字问答可使用 Workers AI。切回 Mac 前先停用回调并移除备用服务密钥。')
+      console.log(policy.auto?'回调验证通过后运行 --handoff-on。云端备用问答使用 Workers AI，短期对话按人隔离，最多四轮、十分钟。':
+        '启用后，文字问答可使用 Workers AI。切回 Mac 前先停用回调并移除备用服务密钥。')
       return
     }
     const memoryKeys=new Entry(label,'memory-v2-'+creds.appId)
@@ -221,6 +290,7 @@ async function main(){
     }
     if(command?.startsWith('--cloud-')) return await cloudCommand(command,access.cloud,memoryKeys,running)
     if(command==='--forget'){
+      await retireOld()
       if(access.cloud.state()?.at) console.log('仅清除本机配对。已停止云同步，已有加密快照和恢复密钥保留。')
       access.cloud.disable()
       access.clear()
@@ -343,6 +413,8 @@ async function main(){
       for(let i=0;i<30&&readState()!=='online';i++) await sleep(500)
       console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
     }
+    console.log('鸭仔 v2.2 · 人物关系随已保存的经历更新')
+    console.log(access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
@@ -363,10 +435,14 @@ async function main(){
     }else if(!grants.length){
       console.log('尚无配对。使用 '+script+'--invite-dm 或 --invite-group 生成一次性配对码。')
     }else console.log('以上配对无需重新绑定。')
-  }finally{access.close()}
+  }finally{
+    if(!worker&&command!=='--status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
+    access.close()
+  }
 }
 
 const errors:Record<string,string>={
+  handoff:'自动接管未连通。请确认已配置最新授权、同一 QQ 机器人密钥且平台回调验证已通过。未启动直连。',
   'standby-config':'请先停止 QQ 后台，在本机交互式终端中操作。',
   'standby-status':'云端备用服务暂时无法核验。',
   'cast missing':'没有找到角色包。请先下载 Yazi-Cast-v1.7.zip，或在 --cast-install 后指定文件的完整路径。',

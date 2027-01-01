@@ -1,3 +1,4 @@
+import { bondQuestion, bondReply, followThrough } from './bond.ts'
 import { initStory, storyTurn, storyQuote, historyEnds, shown, latestPointer, forgetStory, storyNext } from './story.ts'
 import { initTopics, tagNote, relationship, tradition, association, rememberSuggestion } from './associations.ts'
 import { sensitive } from './gpt-route.ts'
@@ -317,6 +318,12 @@ export class Friend{
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
+    if(bondQuestion.test(q)){
+      if(this.profile()?.paused)return local('你已经暂停自动记忆，我先不翻以前的事。')
+      const answer=()=>bondReply(this.db,this.scope,this.group?undefined:this.links().current(),q,this.verifiedRole())
+      const text=answer()
+      return {kind:'recall',run:()=>text,valid:()=>!this.profile()?.paused&&answer()===text}
+    }
     if(/^(?:咱们|我们|咱俩|我们俩|我和你|你和我)(?:之间)?(?:有(?:没有|什么)默契|的默契是什么|有(?:什么|没有)小习惯|最常一起做什么|经常一起干什么|有什么共同爱好|有什么共同习惯)$/.test(q)){
       if(this.profile()?.paused) return local('你已经暂停自动记忆，我先不翻以前的事。')
       const recurring=()=>tradition(this.db,this.scope,this.group?undefined:this.links().current())
@@ -380,7 +387,7 @@ export class Friend{
         const r=relationship(this.db,this.scope,linkedDM)
         const prefix=(this.verifiedRole()??'')+(this.verifiedRole()?'，':'')
         const quote=(past.fromRoom?'你在群里说过':'你说过')+'「'+past.body+'」'
-        const ending=r.familiar?'这次有什么新花样？':/吃|喝|馋/.test(q)?'这次还想来点一样的吗？':'那次你最喜欢哪一段呀？'
+        const ending=followThrough(q,past.body)??(r.familiar?'这次有什么新花样？':/吃|喝|馋/.test(q)?'这次还想来点一样的吗？':'那次你最喜欢哪一段呀？')
         return {kind:'association',run:()=>prefix+'我想起'+quote+'。'+ending,
           valid:()=>association(this.db,this.scope,line,!this.group?this.links().current():undefined,true,now)?.id===past.id&&!this.profile()?.paused,
           sent:()=>{
