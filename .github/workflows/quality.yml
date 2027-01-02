@@ -1,0 +1,41 @@
+name: Yazi Core quality
+
+# 只在手动选择已审阅的分支后运行。不得添加部署凭据或生产数据。
+'on':
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yazi-quality-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  offline:
+    name: Node 24 tests and offline demo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify runtime and install locked dependencies
+        run: |
+          node -e 'if (process.versions.node.split(".")[0] !== "24") throw Error("Use Node.js 24")'
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check Worker syntax
+        run: |
+          for file in cloud/*.mjs cloud/integration/*.mjs; do
+            node --check "$file"
+          done
+      - name: Test core
+        run: npm test
+      - name: Run isolated demo
+        run: npm run demo
