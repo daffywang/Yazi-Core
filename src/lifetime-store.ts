@@ -111,6 +111,16 @@ export function initBook(db:DatabaseSync){
     dm INTEGER NOT NULL REFERENCES private_book(dm) ON DELETE CASCADE,
     scene TEXT NOT NULL, PRIMARY KEY(dm,scene)
   );
+  CREATE TABLE IF NOT EXISTS book_room_share(
+    dm INTEGER NOT NULL REFERENCES private_book(dm) ON DELETE CASCADE,
+    room INTEGER NOT NULL, companion TEXT NOT NULL, scene TEXT NOT NULL,
+    PRIMARY KEY(dm,scene),
+    FOREIGN KEY(room,companion) REFERENCES group_cast(grant_id,member) ON DELETE CASCADE
+  );
+  CREATE TRIGGER IF NOT EXISTS discard_room_share BEFORE UPDATE OF member ON group_cast
+  WHEN OLD.member IS NOT NEW.member BEGIN
+    DELETE FROM book_room_share WHERE room=OLD.grant_id;
+  END;
   CREATE TABLE IF NOT EXISTS book_focus(
     dm INTEGER PRIMARY KEY REFERENCES private_book(dm) ON DELETE CASCADE,
     key TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL
@@ -178,22 +188,57 @@ export function operatorBook(db:DatabaseSync,app:string,remove=false){
 }
 
 // Sharing is an independent, revocable permission. It is never restored from
-// a backup. Only the owner in the local, authenticated book can change it.
+// a backup. Only the local owner tools can change it.
 export function shareScene(db:DatabaseSync,app:string,key:string,id:string,allowed:boolean){
   db.exec('BEGIN IMMEDIATE')
   try{
     const o=owner(db,app),book=operatorBook(db,app)
     const row=book?.rows.find(r=>r.id===id)
     if(!o||book?.key!==key||!row||!['REAL_EVENT','CANON_STORY'].includes(row.type))throw Error('life-link')
+    if(!allowed)db.prepare('DELETE FROM book_room_share WHERE dm=? AND scene=?').run(o.dm,id)
     db.prepare(allowed?'INSERT OR IGNORE INTO book_share VALUES(?,?)':'DELETE FROM book_share WHERE dm=? AND scene=?').run(o.dm,id)
     db.exec('COMMIT')
   }finally{if(db.isTransaction)db.exec('ROLLBACK')}
 }
-export function sharedScenes(db:DatabaseSync,room:number){
+// A Mac-only grant is narrower than the existing web share. It is tied to
+// both original group speakers and never enters a visitor DM or cloud projection.
+export function allowRoomScenes(db:DatabaseSync,app:string,key:string,ids:string[]){
+  db.exec('BEGIN IMMEDIATE')
+  try{
+    const o=owner(db,app)
+    if(!o)throw Error('life-link')
+    if(ids.length){
+      const others=db.prepare("SELECT member FROM group_cast WHERE grant_id=? AND member<>?").all(o.room,o.member)
+      if(others.length!==1)throw Error('room-identity')
+      const companion=others[0].member
+      const book=operatorBook(db,app)
+      if(!book||book.key!==key||ids.some(id=>!book.rows.some(r=>r.id===id&&['REAL_EVENT','CANON_STORY'].includes(r.type))))
+        throw Error('life-link')
+      const add=db.prepare('INSERT OR IGNORE INTO book_room_share VALUES(?,?,?,?)')
+      for(const id of ids)add.run(o.dm,o.room,companion,id)
+    }else db.prepare('DELETE FROM book_room_share WHERE dm=?').run(o.dm)
+    db.exec('COMMIT')
+  }finally{if(db.isTransaction)db.exec('ROLLBACK')}
+}
+export function roomScenes(db:DatabaseSync,room:number){
+  return db.prepare(`SELECT s.dm,s.scene,b.sender FROM book_room_share s
+    JOIN private_book b ON b.dm=s.dm AND b.room=s.room
+    JOIN group_cast c ON c.grant_id=s.room AND c.member=s.companion AND c.member<>b.member
+    WHERE s.room=?`).all(room)
+}
+export function sharedScenes(db:DatabaseSync,room:number,inGroup=false){
   const items=db.prepare(`SELECT s.dm,s.scene,b.sender FROM book_share s JOIN private_book b ON b.dm=s.dm
     WHERE b.room=?`).all(room)
-  if(!items.length)return []
-  const book=personalBook(db,Number(items[0].dm),String(items[0].sender))
-  const ids=new Set(items.map(row=>row.scene))
-  return book?.rows.filter(r=>ids.has(r.id)).map(r=>({...r,spoken:undefined,source:'',evidence:'',links:[],cues:[],incident:''}))??[]
+  const group=inGroup?roomScenes(db,room):[]
+  const head=items[0]??group[0]
+  if(!head)return []
+  const book=personalBook(db,Number(head.dm),String(head.sender))
+  if(!book)return []
+  const reviewed=new Set(group.map(r=>r.scene))
+  const ids=new Set([...items,...group].map(r=>r.scene))
+  // A linked detail can only be used when independently visible. Only the
+  // reviewed group set may use the optional first-person lines in this room.
+  return book.rows.filter(r=>ids.has(r.id)).map(r=>({...r,source:'',evidence:'',incident:'',
+    spoken:reviewed.has(r.id)?r.spoken:undefined,cues:reviewed.has(r.id)?r.cues:[],
+    links:reviewed.has(r.id)?r.links.filter(id=>reviewed.has(id)):[]}))
 }

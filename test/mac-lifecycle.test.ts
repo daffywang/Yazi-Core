@@ -246,3 +246,14 @@ test('selected album path is passed intact on both checks and never on restart',
   assert.equal(readFileSync(join(root,'calls'),'utf8'),
     '2 --check-album '+file+'\n1 --stop \n2 --cloud-memories '+file+'\n1 --online \n1 --confirm-memories \n')
 })
+
+test('room recall upgrade brings up current QQ before permission changes and accepts revocation while running',t=>{
+  const {root,env,run}=fixture(t)
+  const script=join(root,'scripts','mac-recall.sh')
+  writeFileSync(script,readFileSync(new URL('../scripts/mac-recall.sh',import.meta.url)))
+  const start=spawnSync('/bin/bash',[script,'V1','V2'],{env,encoding:'utf8'})
+  assert.equal(start.status,0,start.stderr+start.stdout)
+  assert.match(start.stdout,/CLI --online[\s\S]*CLI --room-memories[\s\S]*CLI --confirm-memories/)
+  assert.doesNotMatch(start.stdout,/--stop|--relink|--cloud-/)
+  assert.match(run('--room-memories-off'),/CLI --room-memories-off/)
+})

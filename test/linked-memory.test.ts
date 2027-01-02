@@ -2096,3 +2096,59 @@ test('QQ SDK sends the welcome only to the requesting C2C peer even when the loc
   assert.match(b.admin.lastEntry()!.label,/自我介绍/)
   assert.equal(b.admin.lookup('dm','new-cat'),undefined)
 })
+
+test('Mac room-only scenes answer both original speakers and recheck the entire chain on revoke',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  const {parseBook}=await import('../src/lifetime-store.ts')
+  const roster=b.admin.roster().list()
+  const first=roster.find(p=>p.alias==='Kit')!.role
+  const second=roster.find(p=>p.alias==='F')!.role
+  const book=parseBook([
+    ['V1','鸭仔给'+first+'画星图。','这个故事里，我给'+first+'画了星图。',['V2']],
+    ['V2',second+'架起望远镜。','随后，你就架起了望远镜。',['V1','V3']],
+    ['V3','我们仨一起去露营。','我们仨一起数了星星。',['V2','V4']],
+    ['V4','鸭仔在茶园看烟花。','私下才知道的绿烟花。',['V3']],
+    ['V5',first+'教我叠纸船。','是'+first+'教我叠纸船的。',[]]
+  ].map(([id,event,spoken,links])=>JSON.stringify({memory_id:id,event,spoken,related_memory_ids:links,
+    memory_type:'CANON_STORY',title:'场景'+id,location:'山坡',participants:['鸭仔',first,second],
+    source:'测试',source_evidence:'不可见证据',keywords:id==='V3'?['露营']:[],cues:id==='V5'?['叠纸船']:[],
+    recall_triggers:[],confirmed:true,visibility:'private',eligible_for_import:true})).join('\n'))
+  b.admin.installLife(book)
+  const key=b.admin.life()!.key,ids=['V1','V2','V3','V5']
+  const q='你有我们露营的回忆吗？'
+  assert.throws(()=>b.admin.allowRoom('old',ids),/life-link/)
+  assert.throws(()=>b.admin.allowRoom(key,['V1','bad']),/life-link/)
+  assert.equal(b.admin.roomShareCount(),0)
+  assert.match(await b.post('owner',q),/星图.*你就架起.*星星/)
+  b.admin.allowRoom(key,ids)
+  b.admin.allowRoom(key,ids)
+  assert.equal(b.admin.roomShareCount(),4)
+  const reply='记得呀！我给你画了星图。随后，'+second+'就架起了望远镜。我们仨一起数了星星。'
+  assert.ok(b.admin.checkRoomReply(first,q,reply))
+  assert.ok(!b.admin.checkRoomReply(second,q,reply))
+  assert.doesNotMatch(JSON.stringify(b.admin.roomMemory()),/V4|绿烟花|不可见证据/)
+  b.restart()
+  assert.equal(await b.post('a','<@!bot> '+q,{},true),reply)
+  assert.match(await b.post('b','<@!bot> 在吗？我们露营干嘛你还记得吗？',{},true),/星图.*你就架起.*星星/)
+  assert.match(await b.post('a','<@!bot> 我们露营的时候 看烟火 还给你教了叠纸船',{},true),
+    /是你教我叠纸船的.*记不准.*烟火.*想不起来/)
+  assert.deepEqual([b.cloud,b.inputs],[[],[]])
+  for(const who of ['other','second'])assert.doesNotMatch(await b.post(who,q,{},true),/星图|星星/)
+  const plan=b.admin.friend(2,'a',true).plan(q,'pending',Date.now())!
+  assert.equal(plan.valid!(),true)
+  const web=b.admin.webMemory(key)
+  assert.equal(web.share('V1'),true)
+  assert.equal(web.share('V1',false),false)
+  assert.equal(plan.valid!(),false)
+  assert.doesNotMatch(await b.post('b','<@!bot> '+q,{},true),/星图/)
+  b.admin.allowRoom('',[])
+  assert.equal(b.admin.roomShareCount(),0)
+  assert.doesNotMatch(await b.post('b','<@!bot> '+q,{},true),/星图|星星/)
+  assert.match(await b.post('owner',q),/星图/)
+  assert.doesNotMatch(JSON.stringify([b.cloud,b.inputs]),/星图|星星|不可见证据|绿烟花/)
+  b.admin.allowRoom(key,ids)
+  b.admin.roster().clear()
+  assert.equal(b.admin.roomShareCount(),0)
+})

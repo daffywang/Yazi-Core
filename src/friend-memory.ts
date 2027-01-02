@@ -478,10 +478,16 @@ export class Friend{
     }
     const sharedRoom=this.group?this.scope[0]:this.links().current()?.room
     if(sharedRoom&&this.verifiedRole()&&!this.profile()?.paused&&(this.group||this.verifiedRole()!=='蛤蟆子')){
-      const scenes=sharedScenes(this.db,sharedRoom)
-      const hit=scenes.length?recallLife(scenes,line,'',this.verifiedRole()):undefined
-      if(hit)return {...local(hit.text),valid:()=>!!this.verifiedRole()&&!this.profile()?.paused&&
-        sharedScenes(this.db,sharedRoom).some(s=>s.id===hit.id&&s.event===scenes.find(r=>r.id===hit.id)?.event)}
+      const role=this.verifiedRole()
+      const lookup=()=>recallLife(sharedScenes(this.db,sharedRoom,this.group),line,'',role)
+      const hit=lookup()
+      if(hit)return {...local(hit.text),valid:()=>{
+        if(this.verifiedRole()!==role||this.profile()?.paused)return false
+        // Re-render the whole reply, including earlier scenes that could
+        // have been revoked after the final scene was selected.
+        const current=lookup()
+        return current?.id===hit.id&&current.text===hit.text
+      }}
     }
     const memory=this.recallBook(line,now)
     if(memory)return memory

@@ -1,6 +1,6 @@
 import {circle,initPeople,greet,mintDM,redeemDM,people,webPerson,mintPrivate,redeemLocal,disableDevice,claimDevice,deviceState,guests} from './people.ts'
 import {initContinuity, projection, applyChanges, type Delta} from './continuity.ts'
-import {owner,shareScene,sharedScenes,initBook,installBook,operatorBook,type Book} from './lifetime-store.ts'
+import {owner,allowRoomScenes,roomScenes,shareScene,sharedScenes,initBook,installBook,operatorBook,type Book} from './lifetime-store.ts'
 import { VoiceTurns } from './voice.ts'
 import type { QueueStatus } from './group-queue.ts'
 import { paths, reasons, type Path, type Reason } from './reply-reasons.ts'
@@ -209,8 +209,28 @@ export class Directory {
       if(allow!==undefined)shareScene(this.db,this.app,key,id,allow)
       const o=code?this.person(code):owner(this.db,this.app)
       if(!o||!valid())throw Error('life-link')
-      return sharedScenes(this.db,Number(o.room)).some(row=>row.id===id)
+      return sharedScenes(this.db,Number(o.room),true).some(row=>row.id===id)
     }})
+  }
+  allowRoom(key:string,ids:string[]){allowRoomScenes(this.db,this.app,key,ids)}
+  roomMemory(){
+    const o=owner(this.db,this.app)
+    return o?sharedScenes(this.db,Number(o.room),true):[]
+  }
+  checkRoomReply(role:string,question:string,expected:string){
+    const o=owner(this.db,this.app)
+    if(!o)return false
+    const actor=this.db.prepare('SELECT member FROM group_cast WHERE grant_id=? AND role=?').get(o.room,role)
+    if(!actor?.member)return false
+    // The member here is the verified, local group pseudonym. Dry-run
+    // retrieval only. Never execute a command or record a delivery.
+    const friend=new Friend(this.db,Number(o.room),String(actor.member),true,this.voice)
+    const plan=friend.plan(question,'local-recall-check',Date.now())
+    return plan?.kind==='recall'&&plan.valid?.()===true&&plan.run()===expected
+  }
+  roomShareCount(){
+    const o=owner(this.db,this.app)
+    return o?roomScenes(this.db,Number(o.room)).length:0
   }
   life(remove=false){return operatorBook(this.db,this.app,remove)}
   close(){this.voice.close();this.db.close()}

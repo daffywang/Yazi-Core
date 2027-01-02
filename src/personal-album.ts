@@ -1,8 +1,9 @@
+import {createHash,randomUUID} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {constants,closeSync,fstatSync,lstatSync,openSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
+import {mkdirSync,fchmodSync,linkSync,unlinkSync,constants,closeSync,fstatSync,lstatSync,openSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {limit} from './archive-input.ts'
-import {digest,loadBook,parseBook,type Book} from './lifetime-store.ts'
+import {digest,loadBook,parseBook,portableRows,type Book} from './lifetime-store.ts'
 import {voiceLine,type Life} from './lifetime.ts'
 
 // Pin this one migration to the reviewed, parsed edition. Don't commit its
@@ -61,5 +62,54 @@ export function deskCopy(rows:Life[],keep:Set<string>,home=homedir()){
         readFileSync(fd,'utf8')!==text)throw Error('desk')
     }finally{closeSync(fd)}
   }catch{throw Error('desk')}
+  return path
+}
+
+// Only an explicit list supplied locally by the operator. Refuse unknown
+// editions, partial or duplicate selections, and non-episode records.
+export function reviewedRoomIds(rows:Life[],ids:string[]){
+  const legacy=rows.length===71&&digest({rows,reviewed:rows.length,excluded:0,suppressed:0})===
+    '0dc875040d93cb5a5d45d29d6adf2e82dd7d3f0a4cd517ba0d7a79ba04026491'
+  if(!legacy&&!complete(rows)||!ids.length||new Set(ids).size!==ids.length||
+    ids.some(id=>!rows.some(r=>r.id===id&&['REAL_EVENT','CANON_STORY'].includes(r.type))))
+    throw Error('room-edition')
+  return ids
+}
+
+// Keep the original bytes when the released download is still present.
+// Otherwise reconstruct the importable JSONL from the fully hydrated book.
+// A previous copy or user edit is never replaced.
+export function fileAlbum(rows:Life[],home=homedir()){
+  if(!complete(rows))throw Error('edition-missing')
+  const name='Yazi-Album-79.jsonl'
+  const dir=join(home,'Yazi'),path=join(dir,name)
+  mkdirSync(dir,{recursive:true,mode:0o700})
+  const folder=lstatSync(dir)
+  if(!folder.isDirectory()||folder.uid!==process.getuid!()||(folder.mode&0o022))throw Error('desk')
+  const check=(buf:Buffer)=>{
+    const book=parseBook(new TextDecoder('utf-8',{fatal:true}).decode(buf))
+    if(book.excluded||!complete(book.rows))throw Error('desk')
+  }
+  if(!lstatSync(path,{throwIfNoEntry:false})){
+    let buf=Buffer.from(portableRows(rows).map(row=>JSON.stringify(row)).join('\n')+'\n')
+    try{
+      const input=join(home,'Downloads',name),stat=lstatSync(input)
+      if(stat.isFile()&&stat.size<=limit){
+        const raw=readFileSync(input)
+        if(createHash('sha256').update(raw).digest('hex')==='cbd346cbee6da1d8d7c061da5f8e1da3dff0f132a92b3450f64dd9cd2b073577')buf=raw
+      }
+    }catch{} // The Downloads folder can be inaccessible to a Mac service.
+    check(buf)
+    const tmp=join(dir,'.album-'+randomUUID())
+    writeFileSync(tmp,buf,{mode:0o600,flag:'wx',flush:true})
+    try{linkSync(tmp,path)}finally{unlinkSync(tmp)}
+  }
+  const fd=openSync(path,constants.O_NOFOLLOW|constants.O_RDONLY|constants.O_NONBLOCK)
+  try{
+    const stat=fstatSync(fd)
+    if(!stat.isFile()||stat.size>limit||stat.uid!==process.getuid!()||stat.nlink!==1)throw Error('desk')
+    check(readFileSync(fd))
+    if((stat.mode&0o777)!==0o600)fchmodSync(fd,0o600)
+  }finally{closeSync(fd)}
   return path
 }

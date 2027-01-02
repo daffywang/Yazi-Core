@@ -1,6 +1,6 @@
-import { complete, publishedAlbum, size } from './personal-album.ts'
+import { complete, publishedAlbum, size, fileAlbum, reviewedRoomIds } from './personal-album.ts'
 import { chooseBook } from './lifetime-store.ts'
-import { lifeStats } from './lifetime.ts'
+import { lifeStats, recallLife } from './lifetime.ts'
 import { warmAlbum,cloudCommand,cloudStatus,scheduleCloud } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
@@ -241,10 +241,49 @@ async function main(){
   const access=new Directory(db,creds.appId)
   try{
     const memoryKeys=new Entry(label,'memory-v2-'+creds.appId)
-    if(['--friend-web','--life-web'].includes(command)){
+    if(command==='--room-memories-off'){
+      access.allowRoom('',[])
+      console.log('已关闭本次群聊回忆授权，原来在网页单独分享的权限保持不变。')
+      return
+    }
+    if(['--friend-web','--life-web','--room-memories'].includes(command)){
       try{await warmAlbum(access.cloud,memoryKeys)}catch{
         console.log('完整相册暂时无法读取，当前使用本机常驻记忆。')
       }
+    }
+    if(command==='--room-memories'){
+      const book=access.life()
+      if(!book)throw Error('life-none')
+      if(book.offlineTotal)throw Error('room-cold')
+      // Local filing and room authorization are independent. A file conflict
+      // must never overwrite a private copy or stop QQ.
+      if(complete(book.rows)){
+        try{console.log('已回读核对 79/79 条 · 仅当前用户可读写 · '+fileAlbum(book.rows))}
+        catch{
+          console.error('未能归档 JSONL。请检查 ~/Yazi 权限或同名文件，已有文件未被覆盖。')
+          process.exitCode=1
+        }
+      }else{
+        console.log('当前相册与完整 79 条版本不一致，未写入 JSONL。')
+        process.exitCode=1
+      }
+      const ids=reviewedRoomIds(book.rows,process.argv.slice(3))
+      access.allowRoom(book.key,ids)
+      const visible=access.roomMemory()
+      const actors=access.roster().list().filter(p=>p.member)
+      const selected=visible.filter(r=>ids.includes(r.id))
+      const main=selected.find(r=>r.people.length===3&&r.terms.some(t=>t.length>=2&&r.event.includes(t)))??selected[0]
+      if(!main||actors.length!==2||selected.length!==ids.length)throw Error('room-check')
+      const subject=main.terms.find(t=>t.length>=2&&main.event.includes(t))??main.title
+      const checks=[['你有我们'+subject+'的回忆吗',actors[0].role],['我们'+subject+'做了什么？',actors[1].role],
+        ['还记得'+selected.at(-1)!.title+'吗？',actors[0].role]]
+      for(const [q,role] of checks){
+        const hit=recallLife(visible,q,'',role)
+        if(!hit||!ids.includes(hit.id)||/故事里|故事中/.test(hit.text)||!access.checkRoomReply(role,q,hit.text))throw Error('room-check')
+      }
+      console.log('原群回忆已开启 · 本次授权 '+ids.length+' 条 · 本机检索通过 3/3 · 未向 QQ 发消息。')
+      console.log('只有已核对的两位成员能触发，群内其他人也能看见回复。关闭请用 '+script+'--room-memories-off')
+      return
     }
     if(command==='--check-album'||command==='--cloud-memories'){
       const existing=access.life()
@@ -511,6 +550,8 @@ async function main(){
     const device=access.macState()
     console.log(device?'Mac 控制 · 仅本人私聊 #'+device.dm+' · 有效至 '+new Date(device.until).toLocaleString():'Mac 控制 · 关闭')
     if(access.circle())console.log('同一只鸭仔 · 已开启跨入口认人 · 按本人账号关联私聊、群聊和网页')
+    const count=access.roomShareCount()
+    if(count)console.log('原群回忆 · 已单独授权 '+count+' 条 · 仅限已核对的群账号触发')
     const archive=access.life()
     if(archive&&access.cloud.albumStatus()?.resident){
       const loadedBook=(running||setup)&&current.direct?current.album:undefined
@@ -546,6 +587,10 @@ const errors:Record<string,string>={
   'life-invalid':'档案格式或内容校验未通过，未写入或上传。',
   'life-file':'下载目录未找到档案。请在 --life-install 后给出 ZIP、JSONL 或鸭仔离线网页的完整路径。',
   'mac-confirm':'控制令牌无效或已过期，请在本人私聊生成新令牌并在 Mac 终端输入。',
+  'room-identity':'请先核对原群里另一位成员的发言账号。无需重新关联私聊。',
+  'room-check':'已写入群授权，但本机检索未通过。请检查双方是否暂停了自动记忆及群账号是否仍关联。',
+  'room-edition':'请指定已核对相册中的有效经历编号，未新增群授权。',
+  'room-cold':'暂时只有本机常驻相册，未新增群授权。请联网后重试。',
   'life-link':'请先核对蛤蟆子的群身份，完成本人私聊关联。未导入历史记忆。',
   'life-replace':'已有不同档案，未覆盖。核对文件后可用 --life-replace 加文件路径整体替换。',
   'life-conflict':'候选档案或替代关系存在冲突。请指定单个已核对的文件。未写入。',

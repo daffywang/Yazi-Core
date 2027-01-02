@@ -88,7 +88,7 @@ export const states={
   offline:'QQ 未连接，请检查网络和机器人授权',error:'后台启动失败，请检查本地存储和运行环境',
   stale:'尚未收到近期状态，请稍后再查'
 }
-export const agentRelease='4.6.4'
+export const agentRelease='4.6.5'
 type State=keyof typeof states
 type Details={modelReady?:boolean,album?:'resident'|'full',albumChecked?:boolean}
 type Health=Details&{state:State,direct:boolean}

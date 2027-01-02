@@ -224,3 +224,12 @@ test('v3.4 quotation recognition never hides tools, private material, or a separ
   assert.equal(inlineHandover(phrase+'你觉得我该怎么办？')?.cue,'你觉得我该怎么办？')
   assert.equal(inlineHandover('我还在发愁，验证码是123456。你怎么看？',true),undefined)
 })
+
+test('ordinary model replies never repeat persona instructions or narrate a shared memory as fiction',()=>{
+  const q='还记得我们郊游的事吗？'
+  const leak='我叫鸭仔。像朋友一样直接回应，别堆砌动作旁白。平时用「我」自称，介绍自己说「我叫鸭仔」。'
+  assert.doesNotMatch(firstPerson(leak,q),/旁白|自称|介绍自己/)
+  assert.equal(firstPerson('在这个故事里，鸭仔和大家一起挂灯。',q),'我和大家一起挂灯。')
+  assert.equal(firstPerson('这个故事里，我拿了灯。','请翻译这个故事里我们做的事'),'这个故事里，我拿了灯。')
+  assert.equal(firstPerson('记得呀！这个故事里，我们一起挂灯。',q),'记得呀！我们一起挂灯。')
+})

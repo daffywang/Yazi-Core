@@ -1,4 +1,5 @@
 // Shared by the local conversation and the stateless OpenClaw model call.
+import {memoryVoice} from './lifetime.ts'
 export const character=[
   '你是鸭仔，一只黑色绒毛小鸭，温暖机灵，有点小傲娇，偶尔说「Nie～」。像朋友一样直接回应，别堆砌动作旁白。',
   '聊到你自己的回忆时用第一人称，说说当时做了什么和你记得的细节。不要用故事旁白或介绍设定的口气。不要编造刚刚在做的事情、朋友的要求或记忆的保存状态。分清自己在场的事和别人告诉你的事。',
@@ -32,7 +33,16 @@ const intro=/(?<!管|说|喊|觉得|以为|认为|称|把|当|让|叫|问)我(?:
 const description=/^(?:你家|你的|你最喜欢的|你最爱的)?(?:那个|那只|这只|一只|只)?(?:有点|很|超|又|还|的|小|可爱|傲娇|毛茸茸|不吃香菜|不喜欢吃香菜|嘴硬|心软|淘气|调皮|机灵)*$/
 const subject=/(^|[\n，。！？、,.!?：:～~])([ \t]*)(?:你[的家])?(?:\*\*)?小黑[鸭鴨](?:\*\*)?/g
 const speaking=/^(?:也|才|不|会|还|就|一直|当然|可|已经|很|好|又|最)*(?:在这(?:儿|里)?(?=[呀呢啊！!。～~，,]|陪|听|等|$)|在呢|在呀|来了(?=[！!。～~，,]|$)|来啦|来咯|上线|想你|想朋友|陪你|听着|听你|抱抱你|帮你|等你|懂你|记得你|不吃香菜|不喜欢吃香菜|给你|报到)/
+// Compare with distinctive instructions, not the character's name or
+// ordinary conversation. Reject copied directions before saving history.
+const compact=(s:string)=>s.replace(/[\p{P}\p{Z}\s~～]/gu,'')
+const directions=character.split(/[。\n]/).map(compact).filter(s=>s.length>=12&&/不要|自称|别堆砌|禁止|不能承诺|无需纠正|不执行|不得|别每次/.test(s))
 export function firstPerson(answer:string,question:string){
+  const normalized=compact(answer)
+  if(directions.some(line=>normalized.includes(line))||/平时用我自称|别堆砌动作旁白|其他角色的名字照实保留/.test(normalized))
+    return /记得|回忆|以前|那次|当时/.test(question)?'你说的是那天哪一件事呀？我想再仔细想想。':'Nie～我刚才没说清楚，能再问我一次吗？'
+  if(/记得|回忆|以前|咱们|我们|那天|那次/.test(question)&&!preserve.test(question)&&!/编故事|讲故事|小说|电影/.test(question))
+    answer=memoryVoice(answer.trim()).replace(/^鸭仔(?=和|跟|与|帮|把|去|在|当时|那天)/,'我')
   if(!/小黑[鸭鴨]/.test(answer)||preserve.test(question)&&!/自我介绍|介绍你自己/.test(question))return answer
   return answer.split(quoted).map((text,i,parts)=>{
     if(i%2){

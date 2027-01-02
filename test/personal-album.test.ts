@@ -41,3 +41,15 @@ test('match a complete edition only, retain selected first-person notes and neve
   assert.throws(save,/desk/)
   assert.equal(readFileSync(path,'utf8'),'修改过')
 })
+
+test('a different edition cannot be filed or shared just by reusing album IDs or row counts',async t=>{
+  const {reviewedRoomIds,fileAlbum}=await import('../src/personal-album.ts')
+  const home=mkdtempSync(join(tmpdir(),'yazi-private-'))
+  t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const book=parseBook(Array.from({length:79},(_,i)=>JSON.stringify({memory_id:'E'+(i+1),
+    memory_type:'REAL_EVENT',title:'测试',participants:['鸭仔'],event:'鸭仔捡到了松果。',source:'示例',source_evidence:'示例',
+    keywords:[],recall_triggers:[],confirmed:true,eligible_for_import:true,visibility:'private'})).join('\n'))
+  assert.throws(()=>reviewedRoomIds(book.rows,['E1','E2']),/room-edition/)
+  assert.throws(()=>fileAlbum(book.rows,home),/edition-missing/)
+  assert.throws(()=>statSync(join(home,'Yazi','Yazi-Album-79.jsonl')),/ENOENT/)
+})
