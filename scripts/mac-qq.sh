@@ -3,15 +3,19 @@ set -euo pipefail
 umask 077
 action=${1:-}
 usage() {
-  echo '用法：bash scripts/mac-qq.sh [--dm|--both|--online|--status|--why|--stop|--invite-dm|--invite-group|--revoke 编号|--gpt-group 群编号|--gpt-on 私聊编号 24小时次数|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--handoff-prime|--handoff-prepare|--handoff-url|--handoff-config|--handoff-on|--handoff-off|--standby-config|--standby-status|--cloud-album [相册]|--cloud-local|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-install [档案]|--life-replace [档案]|--life-remove|--cast-install [路径]|--cast-off|--group-test|--group-friends 猫昵称 蛙昵称|--group-confirm 猫核对号 蛙核对号|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget]'
+  echo '用法：bash scripts/mac-qq.sh [--dm|--both|--online|--status|--why|--stop|--invite-dm|--invite-group|--revoke 编号|--gpt-group 群编号|--gpt-on 私聊编号 24小时次数|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--cloud-album [相册]|--cloud-local|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-install [档案]|--life-replace [档案]|--life-remove|--cast-install [路径]|--cast-off|--group-test|--group-friends 猫昵称 蛙昵称|--group-confirm 猫核对号 蛙核对号|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget]'
   exit 2
 }
 case "$action" in
+  --handoff-*|--standby-config)
+    echo 'QQ 固定由 Mac 直连，旧版接管命令已停用。用 bash scripts/mac-qq.sh --online 启动。'
+    exit 2 ;;
+  --standby-status) [[ $# -eq 1 ]] || usage; echo 'QQ 云端接管已停用。以下显示本机状态。'; action=--status; set -- --status ;;
   --cloud-album|--life-install|--life-replace|--cast-install|--cloud-export|--cloud-check-file|--cloud-restore-file) [[ $# -le 2 ]] || usage ;;
   --group-friends|--group-confirm) [[ $# -eq 3 ]] || usage ;;
   --gpt-on) [[ $# -eq 3 && "${2:-}" =~ ^[1-9][0-9]*$ && "${3:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
   --revoke|--gpt-group) [[ $# -eq 2 && "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
-  ''|--cloud-local|--dm|--both|--online|--status|--why|--stop|--handoff-prime|--handoff-prepare|--handoff-url|--handoff-config|--handoff-on|--handoff-off|--standby-config|--standby-status|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-off|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
+  ''|--cloud-local|--dm|--both|--online|--status|--why|--stop|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-off|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
   *) usage ;;
 esac
 cd "$(dirname "$0")/.."
@@ -41,7 +45,7 @@ fi
 if loaded; then
   case "$action" in
     --online) ;;
-    --handoff-prime|--handoff-prepare|--handoff-url|--standby-config|--standby-status|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--life-install|--life-replace|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-install|--cast-off|--group-friends|--group-confirm|--status|--why|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup) ;;
+    --cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--life-install|--life-replace|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-install|--cast-off|--group-friends|--group-confirm|--status|--why|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup) ;;
     *) echo '鸭仔后台已运行。请先用 bash scripts/mac-qq.sh --stop 停止。'; exit 1 ;;
   esac
 fi
@@ -95,13 +99,19 @@ if ! node_ready; then
 fi
 echo "已就绪 · Node.js $(node -v) · npm $(npm -v)"
 case "$action" in
-  --online|--handoff-on)
-    # Recheck after selecting Node. Keep the requested action for the final
-    # launchd check in qq-online.ts, even if the previous process is exiting.
-    if loaded; then exec node src/qq-online.ts "$@"; fi
-    ;;
+  --online|--relink)
+    # Run the real module preflight before touching a running service. No
+    # network install, test suite or model warmup on ordinary reconnects.
+    if ! node -e "Promise.all([import('./src/qq-online.ts'),import('@napi-rs/keyring')])" >/dev/null 2>&1; then
+      if loaded; then
+        echo '新版依赖检查未通过，保留原后台。请检查 Node 24、项目文件及依赖。'
+        exit 1
+      fi
+      npm ci --ignore-scripts --no-audit --no-fund
+    fi
+    exec node src/qq-online.ts "$@" ;;
   --group-test) exec node src/group-check.ts ;;
-  --cloud-album|--cloud-local|--handoff-prime|--handoff-prepare|--handoff-url|--handoff-config|--handoff-off|--standby-config|--standby-status|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--life-install|--life-replace|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-install|--cast-off|--group-friends|--group-confirm|--status|--why|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--forget) exec node src/qq-online.ts "$@" ;;
+  --cloud-album|--cloud-local|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--life-install|--life-replace|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-install|--cast-off|--group-friends|--group-confirm|--status|--why|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--forget) exec node src/qq-online.ts "$@" ;;
 esac
 if ! command -v ollama >/dev/null; then
   echo '请安装并打开 Ollama，完成首次设置，再重新启动脚本。'
@@ -127,8 +137,5 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run doctor -- --qq
 node src/warmup.ts
-if [[ "$action" == --online || "$action" == --relink || "$action" == --handoff-on ]]; then
-  exec node src/qq-online.ts "$@"
-fi
 echo '请保持窗口打开，按 Ctrl+C 停止。'
 exec caffeinate -i node src/qq-live.ts "$@"

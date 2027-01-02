@@ -36,6 +36,7 @@ function fixture(t:TestContext){
   stub('node',`
     case "$1" in
       -p) echo 24 ;;
+      -e) [[ ! -f "$HOME/missing" ]] ;;
       -v) echo v24 ;;
       --input-type=module) echo 'qwen3:4b 4096 2.5GB' ;;
       src/qq-online.ts) echo "CLI $2" ;;
@@ -53,7 +54,7 @@ test('stop waits for the old job to disappear before online can select its fast 
   assert.match(b.run('--stop'),/已关闭后台/)
   assert.equal(existsSync(b.plist),false)
   const start=b.run('--online')
-  assert.match(start,/stub-npm ci/)
+  assert.doesNotMatch(start,/stub-npm ci|doctor/)
   assert.match(start,/CLI --online/)
 })
 
@@ -65,110 +66,141 @@ test('a delayed stop times out without deleting the job definition or claiming s
   assert.equal(existsSync(b.plist),true)
 })
 
-test('online rechecks the job after runtime selection without reinstalling over a running agent',t=>{
+test('online and relink work without Ollama, cloud preflight, model download or package reinstall',t=>{
   const b=fixture(t)
-  assert.doesNotMatch(b.run('--online'),/stub-npm ci/)
-  writeFileSync(join(b.root,'remaining'),'1\n')
-  assert.match(b.run('--online'),/stub-npm ci/)
-})
-
-test('offline drill refuses unready configurations and restores the agent on success, failure or EOF',t=>{
-  const {root,env}=fixture(t)
-  const script=join(root,'scripts','mac-v41.sh')
-  const testScript=readFileSync(new URL('../scripts/mac-v41.sh',import.meta.url),'utf8')
-    .replace('! -t 0','1 == 0').replaceAll(' </dev/tty','')
-  writeFileSync(script,testScript)
-  writeFileSync(join(root,'scripts','mac-qq.sh'),`
-    echo "$1 \${YAZI_DRILL:-}" >>"$HOME/calls"
-    case "$1" in
-      --status) echo '后台已加载 · QQ 自动接管 · 单一回调入口' ;;
-      --standby-status)
-        case "$YAZI_DRILL" in
-          preflight) [[ "$MODE" != "unready" ]] ;;
-          baseline) echo 'YAZI_START=1798779298898' ;;
-          rejoin) exit 0 ;;
-          1798779298898) [[ "$MODE" == "success" ]] ;;
-          *) exit 3 ;;
-        esac ;;
-      --stop|--online|--cloud-sync|--cloud-verify) exit 0 ;;
-      *) exit 3 ;;
-    esac
-  `)
-  for(const MODE of ['success','failure','unready','cancel']){
-    writeFileSync(join(root,'calls'),'')
-    const done=spawnSync('/bin/bash',[script,'--test-offline'],{env:{...env,MODE},encoding:'utf8',input:MODE==='cancel'?'\n':'\n\n'})
-    assert.equal(done.status===0,MODE==='success',done.stderr+done.stdout)
-    const log=readFileSync(join(root,'calls'),'utf8')
-    if(MODE==='unready')assert.doesNotMatch(log,/--stop|--online/)
-    else{
-      assert.match(log,/--stop [\s\S]*--standby-status baseline[\s\S]*--online \n/)
-      if(MODE==='success')assert.match(log,/--online \n--standby-status rejoin\n--cloud-sync \n--cloud-verify \n$/)
-      else assert.doesNotMatch(log,/rejoin|--cloud-sync/)
-      assert.equal(log.match(/--online/g)?.length,1)
-    }
+  rmSync(join(b.root,'scripts','ollama'))
+  assert.match(b.run('--online'),/CLI --online/)
+  writeFileSync(join(b.root,'remaining'),'0\n')
+  for(const action of ['--online','--relink']){
+    const start=b.run(action)
+    assert.doesNotMatch(start,/stub-npm ci|doctor|Ollama|--handoff/)
+    assert.ok(start.includes('CLI '+action))
   }
 })
 
-test('4.6 upgrade verifies both backups without installing any files or switching channels',t=>{
+test('dependency repair is restricted to a stopped agent and never stops a live bot',t=>{
+  const b=fixture(t)
+  writeFileSync(join(b.root,'missing'),'yes')
+  const r=spawnSync('/bin/bash',[b.file,'--online'],{env:b.env,encoding:'utf8'})
+  assert.equal(r.status,1)
+  assert.match(r.stdout,/保留原后台/)
+  assert.doesNotMatch(r.stdout,/stub-npm ci/)
+  assert.ok(existsSync(b.plist))
+  writeFileSync(join(b.root,'remaining'),'0\n')
+  assert.match(b.run('--online'),/stub-npm ci[\s\S]*CLI --online/)
+})
+
+test('retired commands cannot copy QQ credentials, arm the relay or shut down the agent',t=>{
+  const b=fixture(t)
+  for(const action of ['--handoff-prepare','--handoff-url','--handoff-config','--standby-config','--handoff-prime','--handoff-on','--handoff-off']){
+    const r=spawnSync('/bin/bash',[b.file,action],{env:b.env,encoding:'utf8'})
+    assert.equal(r.status,2)
+    assert.match(r.stdout,/固定由 Mac 直连/)
+    assert.doesNotMatch(r.stdout,/CLI /)
+  }
+  assert.match(b.run('--standby-status'),/CLI --status/)
+  assert.ok(existsSync(b.plist))
+})
+
+function upgrade(t:TestContext){
   const {root,env}=fixture(t)
-  const script=join(root,'scripts','mac-v46.sh')
-  writeFileSync(script,readFileSync(new URL('../scripts/mac-v46.sh',import.meta.url)))
-  writeFileSync(join(root,'scripts','mac-always.sh'),readFileSync(new URL('../scripts/mac-always.sh',import.meta.url),'utf8')
-    .replace('! -t 0','1 == 0').replace('/usr/bin/open','echo'))
+  for(const name of ['mac-v46','mac-v41','mac-always'])
+    writeFileSync(join(root,'scripts',name+'.sh'),readFileSync(new URL('../scripts/'+name+'.sh',import.meta.url)))
   writeFileSync(join(root,'scripts','mac-qq.sh'),`
     echo "$1" >>"$HOME/calls"
     case "$1" in
-      --status) echo '后台已加载 · Cloudflare 加密备份 · 开启' ;;
-      --standby-status) echo '尚未启用自动接管' ;;
-      --cloud-verify) [[ "$MODE" != "failed" ]] ;;
-      --stop|--online|--cloud-drill|--cloud-sync) exit 0 ;;
+      --status)
+        if [[ "$MODE" == down ]]; then echo '后台未运行。'
+        else echo '后台已加载 · QQ 已连接'; fi
+        echo 'Cloudflare 加密备份 · 开启' ;;
+      --cloud-album) [[ "$MODE" != failed && -f "$2" ]] ;;
+      --cloud-verify) [[ "$MODE" != failed ]] ;;
+      --stop|--online|--cloud-drill) exit 0 ;;
       *) exit 3 ;;
     esac
   `)
-  for(const [command,MODE] of [['--check','good'],['--upgrade','good'],['--check','failed'],['--handoff','cancel']]){
+  const album=join(root,'file with spaces.jsonl')
+  writeFileSync(album,'stub')
+  function run(name:string,MODE:string,...args:string[]){
     writeFileSync(join(root,'calls'),'')
-    const run=spawnSync('/bin/bash',[script,command],{env:{...env,MODE},input:'',encoding:'utf8'})
-    const log=readFileSync(join(root,'calls'),'utf8')
-    assert.equal(run.status===0,MODE==='good',run.stdout+run.stderr)
-    assert.doesNotMatch(log,/life-install|handoff-on|circle-on/)
-    if(command==='--check')assert.doesNotMatch(log,/--stop|--online|--cloud-sync/)
-    if(command==='--upgrade')assert.match(log,/--stop\n--online\n--status\n--cloud-verify\n--cloud-drill\n--standby-status/)
-    if(command==='--handoff'){
-      assert.match(run.stdout,/跳过文件导入/)
-      assert.doesNotMatch(log,/--stop/)
+    const r=spawnSync('/bin/bash',[join(root,'scripts',name+'.sh'),...args],{env:{...env,MODE},input:'',encoding:'utf8'})
+    return {status:r.status,log:readFileSync(join(root,'calls'),'utf8').trim().split('\n').filter(Boolean)}
+  }
+  return {run,album}
+}
+
+test('old wrappers no longer provision the relay or require a running Mac to come online',t=>{
+  const {run}=upgrade(t)
+  for(const mode of ['down','up']){
+    const expected={status:0,log:['--online']}
+    assert.deepEqual(run('mac-always',mode),expected)
+    assert.deepEqual(run('mac-v41',mode,'--resume'),expected)
+    for(const name of ['mac-v41','mac-v46']){
+      for(const action of ['--test-offline','--handoff'])
+        assert.deepEqual(run(name,mode,action),{status:2,log:[]})
     }
   }
 })
 
-test('always-on setup waits for verified Cloudflare takeover and restores the relay on import failure',t=>{
-  const {root,env}=fixture(t)
-  const path=join(root,'scripts','mac-always.sh')
-  writeFileSync(path,readFileSync(new URL('../scripts/mac-always.sh',import.meta.url),'utf8')
-    .replace('! -t 0','1 == 0').replace('/usr/bin/open','echo'))
-  const album=join(root,'example file.jsonl')
-  writeFileSync(album,'stub')
-  writeFileSync(join(root,'scripts','mac-qq.sh'),`
-    echo "$1" >> "$HOME/calls"
-    case "$1" in
-      --status) if [[ "$MODE" != 'down' ]]; then echo '后台已加载 · QQ 本机直连'; fi ;;
-      --standby-status)
-        if [[ -e "$HOME/primed" ]]; then echo '跨渠道记忆 · 可用 · 待写回 0 条'; fi
-        if [[ -e "$HOME/primed" && "$MODE" != 'unverified' ]]; then echo '自动接管 · 已收到平台回调验证请求'; fi ;;
-      --handoff-prime) touch "$HOME/primed" ;;
-      --cloud-album) [[ "$MODE" != 'failure' && -f "$2" ]] ;;
-      --handoff-on|--online|--stop|--handoff-prepare) exit 0 ;;
-      *) exit 3 ;;
-    esac
+test('backup diagnosis is read only, upgrade starts local QQ before any remote check',t=>{
+  const {run}=upgrade(t)
+  const log=['--status','--cloud-verify','--cloud-drill']
+  assert.deepEqual(run('mac-v46','up','--check'),{status:0,log})
+  for(const mode of ['down','failed'])
+    assert.deepEqual(run('mac-v46',mode,'--check'),{status:1,log})
+  assert.deepEqual(run('mac-v46','failed','--upgrade'),{status:1,log:['--online',...log]})
+})
+
+test('explicit album imports restore direct QQ on success and cloud failure',t=>{
+  const {run,album}=upgrade(t)
+  const log=['--status','--stop','--cloud-album','--online']
+  assert.deepEqual(run('mac-always','up',album),{status:0,log})
+  assert.deepEqual(run('mac-always','failed',album),{status:1,log})
+  assert.deepEqual(run('mac-always','down',album+'missing'),{status:1,log:['--online']})
+})
+
+test('online boots a stopped launch agent, replaces a legacy heartbeat and leaves a healthy worker alone',t=>{
+  const {root}=fixture(t)
+  // Run the actual CLI and SQLite in isolated subprocesses. Simulate only
+  // the Mac boundaries and READY event. No network, real login or QQ sends.
+  const preload=join(root,'mac-fixture.mjs')
+  writeFileSync(preload,`
+    import child from 'node:child_process'
+    import {registerHooks,syncBuiltinESMExports} from 'node:module'
+    import {appendFileSync,writeFileSync} from 'node:fs'
+    const home=process.env.HOME
+    Object.defineProperty(process,'platform',{value:'darwin'})
+    globalThis.fetch=async()=>{throw Error('unexpected network')}
+    registerHooks({
+      resolve(specifier,context,next){
+        if(specifier==='@napi-rs/keyring')return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(
+          'export class Entry {getPassword(){return JSON.stringify({appId:"demo",appSecret:"test"})}}')}
+        return next(specifier,context)
+      }
+    })
+    child.execFileSync=(cmd,args)=>{
+      if(cmd==='/usr/bin/plutil')return
+      if(cmd!=='/bin/launchctl')throw Error('unexpected binary')
+      if(args[0]==='print'){
+        if(process.env.MODE==='down')throw Error('stopped')
+        return
+      }
+      appendFileSync(home+'/calls',args[0]+'\\n')
+      writeFileSync(home+'/Library/Application Support/YaziQQ/status.json',
+        JSON.stringify({at:Date.now(),transport:'websocket',state:'online',modelReady:false}))
+    }
+    syncBuiltinESMExports()
   `)
-  for(const MODE of ['unverified','interrupted','failure','success','down']){
-    rmSync(join(root,'primed'),{force:true})
+  const storage=join(root,'Library','Application Support','YaziQQ')
+  mkdirSync(storage,{recursive:true})
+  for(const MODE of ['down','legacy','direct']){
+    if(MODE==='legacy')writeFileSync(join(storage,'status.json'),JSON.stringify({at:Date.now(),state:'online'}))
     writeFileSync(join(root,'calls'),'')
-    const output=spawnSync('/bin/bash',[path,album],{env:{...env,MODE},encoding:'utf8',
-      input:MODE==='interrupted'?'':MODE==='down'?'1\n\n':'\n'})
-    const trace=readFileSync(join(root,'calls'),'utf8')
-    assert.equal(output.status===0,MODE==='success'||MODE==='down',trace+output.stderr+output.stdout)
-    if(MODE==='down')assert.match(trace,/--online\n--handoff-prepare/)
-    if(MODE==='unverified'||MODE==='interrupted')assert.doesNotMatch(trace,/--stop|--cloud-album|--handoff-on/)
-    else assert.match(trace,/--handoff-prime\n--standby-status\n--stop\n--cloud-album\n--handoff-on/)
+    const r=spawnSync(process.execPath,['--import',preload,'src/qq-online.ts','--online'],{
+      env:{HOME:root,MODE,PATH:process.env.PATH},encoding:'utf8',timeout:15000})
+    assert.equal(r.status,0,r.stderr+r.stdout)
+    assert.match(r.stdout,/后台已加载 · QQ 已连接/)
+    assert.match(r.stdout,/本地模型暂未就绪/)
+    assert.equal(readFileSync(join(root,'calls'),'utf8'),MODE==='down'?'bootstrap\n':MODE==='legacy'?'kickstart\n':'')
   }
 })

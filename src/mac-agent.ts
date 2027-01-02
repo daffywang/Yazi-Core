@@ -89,14 +89,32 @@ export const states={
   stale:'尚未收到近期状态，请稍后再查'
 }
 type State=keyof typeof states
-export function report(state:State){
-  atomic(heartbeat,JSON.stringify({state,at:Date.now()}))
+type Details={modelReady?:boolean,album?:'resident'|'full'}
+type Health=Details&{state:State,direct:boolean}
+export function report(state:State,details:Details={}){
+  atomic(heartbeat,JSON.stringify({state,at:Date.now(),transport:'websocket',...details}))
+}
+export function readHealth(path=heartbeat,now=Date.now()):Health{
+  try{
+    const {state,at,transport,modelReady,album}=JSON.parse(readFileSync(path,'utf8'))
+    if(typeof at==='number'&&now>=at&&now-at<60000&&typeof state==='string'&&Object.hasOwn(states,state))
+      return {state:state as State,direct:transport==='websocket',
+        modelReady:typeof modelReady==='boolean'?modelReady:undefined,
+        album:album==='resident'||album==='full'?album:undefined}
+  }catch{}
+  return {state:'stale',direct:false}
 }
 export function readState(path=heartbeat,now=Date.now()):State{
-  try{
-    const {state,at}=JSON.parse(readFileSync(path,'utf8'))
-    if(typeof at==='number'&&now>=at&&now-at<60000&&typeof state==='string'&&Object.hasOwn(states,state))
-      return state as State
-  }catch{}
-  return 'stale'
+  return readHealth(path,now).state
+}
+export function needsRestart(health:Health){
+  return !health.direct||['offline','keychain','error'].includes(health.state)
+}
+
+// Reuse the registered agent when migrating an old running process.
+// Keep the plist registered even if launchd refuses the restart.
+export function restart(){
+  rmSync(heartbeat,{force:true})
+  try{execFileSync('/bin/launchctl',['kickstart','-k',domain()+'/'+label],{stdio:'ignore',timeout:15000})}
+  catch{throw Error('install')}
 }

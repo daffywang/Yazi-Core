@@ -1,9 +1,6 @@
-import { exchange, mirror, prime } from './relay-memory.ts'
 import { chooseBook } from './lifetime-store.ts'
 import { lifeStats } from './lifetime.ts'
-import {policyDigest} from './relay-auth.ts'
-import {openRelay,standbyURL,policyChanged,retireRelay,diagnose,inspectRelay} from './qq-relay.ts'
-import { warmAlbum,signStandby,cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
+import { warmAlbum,cloudCommand,cloudStatus,scheduleCloud } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
 import { execFileSync, spawn } from 'node:child_process'
@@ -23,10 +20,10 @@ import { artPrompt } from './draw.ts'
 import { combined } from './qq-combined.ts'
 import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
-import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
+import { credentials, install, label, loaded, prepare, readHealth, needsRestart, restart, report, states, storage } from './mac-agent.ts'
 
 import {macAction} from './mac-actions.ts'
-const release='鸭仔 v4.6.1'
+const release='鸭仔 v4.6.2'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -37,7 +34,10 @@ const modelReady=()=>ready(qqProfile.model).catch(()=>false)
 
 // The graphical app may not be running yet at login. Never download a model here.
 function openOllama(){
-  try{execFileSync('/usr/bin/open',['-g','-a','Ollama'],{stdio:'ignore',timeout:5000})}catch{}
+  if(process.platform!=='darwin')return
+  const child=spawn('/usr/bin/open',['-g','-a','Ollama'],{stdio:'ignore',timeout:5000})
+  child.on('error',()=>{})
+  child.unref()
 }
 
 // Same two SDK calls as sendImage, with a new authorization check between
@@ -53,19 +53,33 @@ export function qqPictures(bot:QQBot):SendPicture{
   }
 }
 
-export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq'),generate=openClawArt()){
+export function directBot(creds:{appId:string,appSecret:string}){
+  return new QQBot({...creds,transport:'websocket',markdownSupport:false})
+}
+
+// The SDK handles transient disconnects. A wedged connection or a missed
+// wake-from-sleep leaves launchd responsible for starting a clean session.
+export function stalled(since:number,lastAck:number|undefined,now=Date.now()){
+  return now-Math.max(since,lastAck??0)>180000
+}
+export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq'),generate=openClawArt(),
+  probe=modelReady,wake=openOllama){
+  if(access.relayed())access.setRelay() // Keep the same grants, memory database and backup keys.
   const hub=combined({mac:macAction,app:bot.appId,access,model,generate,sheets:sheets.load,deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
-  let generation=0
+  let since=Date.now(),ended=false,available:boolean|undefined,lastOpen=0
   const tick=()=>{if(state==='online') void hub.check().catch(()=>{})}
+  function publish(){
+    update(state,{modelReady:available,album:access.cloud.cold()?'resident':'full'})
+  }
   function set(next:typeof state){
-    generation++
+    if(state!==next)since=Date.now()
     state=next
-    update(next)
+    publish()
     tick()
   }
-  const stop=()=>bot.stop()
+  const stop=()=>{ended=true;bot.stop()}
   process.once('SIGTERM',stop)
   process.once('SIGINT',stop)
   bot.on('ready',()=>set('online'))
@@ -79,23 +93,34 @@ export async function serve(bot:QQBot,access:Directory,update:typeof report,mode
       await bot.sendText(msg.replyTarget,direct?'Nie～私聊已绑定，以后直接找我就好！':'Nie～群聊已绑定，@ 我就能聊天！')
     }
   })
-  let lastOpen=0
-  const timer=setInterval(async()=>{
-    tick()
-    const version=generation
-    const available=await modelReady()
-    if(version!==generation) return
-    if(!available&&Date.now()-lastOpen>=60000){
+  // A stalled local model must never hold the socket or its heartbeat.
+  async function checkModel(){
+    const ok=await probe().catch(()=>false)
+    if(ended)return
+    available=ok
+    if(!ok&&Date.now()-lastOpen>=60000){
       lastOpen=Date.now()
-      openOllama()
+      wake()
     }
-    update(state==='online'&&!available?'model':state)
+  }
+  const timer=setInterval(()=>{
+    if(ended)return
+    if(stalled(since,state==='online'?bot.lastHeartbeatAt:undefined)){
+      set('offline')
+      stop()
+      return
+    }
+    publish()
+    tick()
+    void checkModel()
   },20000)
   timer.unref()
   try{
     set('connecting')
+    void checkModel()
     await bot.start()
   }finally{
+    ended=true
     clearInterval(timer)
     process.off('SIGTERM',stop)
     process.off('SIGINT',stop)
@@ -105,67 +130,11 @@ export async function serve(bot:QQBot,access:Directory,update:typeof report,mode
 }
 
 async function run(creds:{appId:string,appSecret:string},access:Directory){
-  if(!await modelReady()){
-    report('model')
-    openOllama()
-    for(let i=0;i<15&&!await modelReady();i++) await sleep(1000)
-    if(!await modelReady()) throw Error('model')
-  }
-  // The assertion is effective on AC power only and ends with this worker.
+  // The AC power assertion ends with this worker.
   const power=spawn('/usr/bin/caffeinate',['-s','-w',String(process.pid)],{stdio:'ignore'})
   power.on('error',()=>{})
   power.unref()
-  const bot=new QQBot({...creds,markdownSupport:false})
-  if(access.relayed()){
-    // Outbound QQ REST only. Never open the direct QQ event socket in this mode.
-    const hub=combined({mac:macAction,app:creds.appId,access,model:ollama(fetch,'qq'),generate:openClawArt(),sheets:sheets.load,
-      deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
-      send:(to,answer)=>bot.sendText(to,answer)})
-    let closed=false,relay:ReturnType<typeof openRelay>|undefined
-    const bridge=mirror(creds,access)
-    let lastOpen=0,modelOK=true
-    const quit=new AbortController()
-    const stop=()=>{closed=true;quit.abort();relay?.close()}
-    process.once('SIGTERM',stop)
-    process.once('SIGINT',stop)
-    const timer=setInterval(async()=>{
-      void hub.check().catch(()=>{})
-      const ok=await modelReady().catch(()=>false)
-      modelOK=ok
-      if(!closed&&!ok&&Date.now()-lastOpen>=60000){lastOpen=Date.now();openOllama()}
-      if(!closed)relay?.health(ok)
-    },20000)
-    try{
-      let retry=1000,retired=false
-      while(!closed){
-        if(policyChanged(access,creds.appId)){
-          report('policy')
-          if(!retired)retired=await retireRelay(creds,access.relayDigest()!)
-          await sleep(30000,undefined,{signal:quit.signal}).catch(()=>{})
-          continue
-        }
-        report('connecting')
-        try{
-          await bridge.connect()
-          if(closed)break
-          relay=openRelay(creds,access,(type,data)=>hub.receive(type,data),report)
-          relay.health(modelOK)
-          const connected=await relay.done
-          retry=connected?1000:Math.min(30000,retry*2)
-        }catch{report('policy');retry=30000}
-        if(!closed)await sleep(retry,undefined,{signal:quit.signal}).catch(()=>{})
-      }
-    }finally{
-      clearInterval(timer)
-      await bridge.close()
-      process.off('SIGTERM',stop)
-      process.off('SIGINT',stop)
-      hub.close()
-      report('offline')
-    }
-    return
-  }
-  try{await serve(bot,access,report)}catch{throw Error('offline')}
+  try{await serve(directBot(creds),access,report)}catch{throw Error('offline')}
 }
 
 function invite(access:Directory,kind:Kind){
@@ -228,17 +197,10 @@ async function main(){
   if(process.platform!=='darwin') throw Error('platform')
   process.umask(0o077)
   prepare()
-  if(command==='--standby-status'){
-    const res=await fetch(standbyURL+'/health',{redirect:'error',signal:AbortSignal.timeout(10000)})
-    if(!res.ok) throw Error('standby-status')
-    const state=await res.json()
-    if(state.service!=='yazi-qq-standby') throw Error('standby-status')
-    console.log('QQ 备用服务 v'+(state.release??state.version)+' · '+(state.configured?'已绑定 QQ 凭据':'未配置 QQ 回调凭据'))
-    if(!state.automatic){
-      if(process.env.YAZI_DRILL)process.exitCode=1
-      console.log(state.configured?'使用手动模式，请在 QQ 验证回调和回复。':'尚未启用自动接管。Mac 直连不受影响。')
-      return
-    }
+  if(command?.startsWith('--handoff-')||command?.startsWith('--standby-')){
+    console.log('QQ 只在 Mac 直连。启用请用 '+script+'--online，查看连接请用 --status。')
+    if(command!=='--standby-status')process.exitCode=2
+    return
   }
   if(command==='--cast-install'){
     sheets.install(process.argv[3],process.stdin.isTTY?chooseCast:undefined)
@@ -252,11 +214,15 @@ async function main(){
     return
   }
   if(worker) report('starting')
-  const setup=command==='--online'||command==='--relink'||command==='--handoff-on'
+  const setup=command==='--online'||command==='--relink'
   const running=!worker&&loaded()
   if(running&&(command==='--forget'||command==='--relink')) throw Error('running')
-  if(command==='--status'||command==='--why'||(setup&&running))
-    console.log(running?'后台已加载 · '+states[readState()]:'后台未运行。用 '+script+'--online 启动。以下为已保存的配置和历史记录。')
+  const health=readHealth()
+  if(command==='--status'||command==='--why'){
+    if(!running)console.log('后台未运行。用 '+script+'--online 启动。以下为已保存的配置和历史记录。')
+    else if(!health.direct)console.log('后台已加载 · 未确认新版直连心跳。请用 '+script+'--online 重启。')
+    else console.log('后台已加载 · '+states[health.state])
+  }
   if(!running&&command?.startsWith('--invite-')) throw Error('stopped')
   const {Entry}=await import('@napi-rs/keyring').catch(()=>{throw Error('module')})
   const store=new Entry(label,'qq-bot')
@@ -270,18 +236,10 @@ async function main(){
       throw Error('keychain')
     })
   const access=new Directory(db,creds.appId)
-  const retireOld=async()=>{
-    const digest=access.relayDigest()
-    if(!digest)return
-    const ok=await retireRelay(creds,digest)
-    if(!ok)throw Error('standby-status')
-    console.log('已停用旧接管配置并清空云端值班记忆和短期对话。')
-  }
   try{
     const memoryKeys=new Entry(label,'memory-v2-'+creds.appId)
-    if(['--friend-web','--life-web','--handoff-prime','--handoff-on'].includes(command)){
+    if(['--friend-web','--life-web'].includes(command)){
       try{await warmAlbum(access.cloud,memoryKeys)}catch{
-        if(command.startsWith('--handoff-'))throw Error('cloud:cloud-album')
         console.log('完整相册暂时无法读取，当前使用本机常驻记忆。')
       }
     }
@@ -343,91 +301,15 @@ async function main(){
           Math.max(0,Math.floor((Date.now()-last.at)/1000)),'秒')
         for(const e of entries)console.log(' ',new Date(e.at).toLocaleString(),paths[e.path],'·',reasons[e.reason],'·',e.ms+' ms')
       }
-      console.log('等处理结束后再查。若没有对应记录，用 --status 检查连接、配对和群消息权限。自动接管另查 --standby-status。')
-      return
-    }
-    if(command==='--standby-status'){
-      const phase=process.env.YAZI_DRILL
-      if(phase){
-        const {drill}=await import('./qq-relay.ts')
-        if(!access.relayed()||policyChanged(access,creds.appId))throw Error('handoff-identity')
-        const report=await drill(phase,()=>inspectRelay(creds,access))
-        console.log(report.line)
-        if(!report.ok)process.exitCode=1
-      }else for(const line of await diagnose(creds,access))console.log(line)
-      return
-    }
-    if(command==='--handoff-prime'){
-      if(!process.stdin.isTTY)throw Error('standby-config')
-      await prime(creds,access)
-      console.log('已预先同步授权范围内的值班记忆，当前接收方式保持不变。')
-      return
-    }
-    if(command==='--handoff-prepare'){
-      if(!process.stdin.isTTY)throw Error('standby-config')
-      const {provision}=await import('./handoff-setup.ts')
-      const keys=new Entry(label,'memory-v2-'+creds.appId)
-      const url=await provision(access,creds,undefined,fetch,body=>signStandby(keys,access.cloud,body))
-      if(!url){
-        console.log('云端配置与本机一致，已验证回调。')
-        return
-      }
-      const pending=new Entry(label,'standby-url-'+creds.appId)
-      pending.setPassword(url)
-      execFileSync('/usr/bin/pbcopy',[],{input:url,stdio:['pipe','ignore','ignore']})
-      console.log('已核对备用服务和机器人配置。回调地址已复制到剪贴板。只粘贴到 QQ 机器人管理后台。')
-      return
-    }
-    if(command==='--handoff-url'){
-      if(!process.stdin.isTTY)throw Error('standby-config')
-      const url=new Entry(label,'standby-url-'+creds.appId).getPassword()
-      if(!url?.startsWith(standbyURL+'/qq/'))throw Error('handoff')
-      execFileSync('/usr/bin/pbcopy',[],{input:url,stdio:['pipe','ignore','ignore']})
-      console.log('上次配置的回调地址已复制到剪贴板。')
-      return
-    }
-    if(command==='--handoff-off'){
-      if(running)throw Error('running')
-      if(access.relayed())await retireOld()
-      access.setRelay()
-      console.log('已选择本机直连。确认 QQ 回调已关闭，再用 --online 启动。')
-      return
-    }
-    if(command==='--handoff-on'){
-      if(running)throw Error('running')
-      const digest=policyDigest(access.standbyPolicy(creds.appId))
-      const probe=openRelay(creds,access,async()=>{},()=>{},undefined,true)
-      if(!await probe.done)throw Error('handoff')
-      if(digest!==policyDigest(access.standbyPolicy(creds.appId)))throw Error('handoff')
-      const state=await inspectRelay(creds,access)
-      if(!state.callback||state.revoked)throw Error('handoff')
-      access.setRelay(digest)
-      if(state.memory){
-        access.markRelay(true)
-        await exchange(creds,access,fetch,true)
-        console.log('备用服务已同步可用记忆。云端新记忆将在连接后回写。')
-      }
-    }
-    if(command==='--standby-config'||command==='--handoff-config'){
-      if(running) throw Error('running')
-      if(!process.stdin.isTTY) throw Error('standby-config')
-      const policy={...access.standbyPolicy(creds.appId),auto:command==='--handoff-config',memory:command==='--handoff-config'}
-      execFileSync('/usr/bin/pbcopy',[],{input:JSON.stringify(policy),stdio:['pipe','ignore','ignore']})
-      console.log('仅供 Cloudflare 的 YAZI_ROOMS 密文变量使用。配置已复制，含授权私聊及 '+(policy.group?.members.length??0)+' 位已核对群友。')
-      console.log('在备用 Worker 单独配置 QQ_APP_SECRET。不要把密钥、配置或回调地址发到聊天。')
-      console.log('QQ 回调地址 '+standbyURL+'/qq/'+policy.route)
-      console.log(policy.auto?'回调验证通过后运行 --handoff-on。云端值班将启用 Workers AI，另存加密可检索副本，供已核对身份回忆。':
-        '启用后，文字问答可使用 Workers AI。切回 Mac 前先停用回调并移除备用服务密钥。')
+      console.log('等处理结束后再查。若没有对应记录，用 --status 检查连接、配对和群消息权限。')
       return
     }
     if(worker){
       const stop=scheduleCloud(access.cloud,memoryKeys)
       try{return await run(creds,access)}finally{await stop()}
     }
-    if(command==='--cloud-restore-file'&&access.relayed())throw Error('cloud:occupied')
     if(command?.startsWith('--cloud-')) return await cloudCommand(command,access.cloud,memoryKeys,running,process.argv[3])
     if(command==='--forget'){
-      await retireOld()
       if(access.cloud.state()?.at) console.log('仅清除本机配对。已停止云同步，已有加密快照和恢复密钥保留。')
       access.cloud.disable()
       access.clear()
@@ -544,13 +426,29 @@ async function main(){
       invite(access,command==='--invite-dm'?'dm':'group')
       return
     }
-    if(setup&&!running){
-      install(root,qqProfile.model)
-      console.log('已启用登录后自动运行。正在等待 QQ 连接…')
-      for(let i=0;i<30&&readState()!=='online';i++) await sleep(500)
-      console.log(states[readState()]+'。可关闭终端。用 '+script+'--status 查看状态。')
+    let current=health
+    if(setup){
+      if(!running)install(root,qqProfile.model)
+      else if(needsRestart(health))restart()
+      current=readHealth()
+      if(!current.direct||current.state!=='online'){
+        console.log('登录自启已注册。正在等待本机 QQ 直连…')
+        for(let i=0;i<40;i++){
+          await sleep(500)
+          current=readHealth()
+          if(current.direct&&['online','error','keychain','offline'].includes(current.state))break
+        }
+      }
+      if(current.direct&&current.state==='online')console.log('后台已加载 · QQ 已连接。可以关闭终端。')
+      else{
+        console.log('尚未确认直连 · '+states[current.state]+'。后台将继续尝试，稍后用 '+script+'--status 核对。')
+        console.log('请检查 Mac 联网和登录钥匙串。若 QQ 曾启用 Webhook，请在平台恢复 WebSocket 长连接。')
+        process.exitCode=1
+      }
     }
-    console.log(release,'·',access.relayed()?'QQ 自动接管 · 单一回调入口 · Mac 优先，离线时云端文字回复':'QQ 本机直连 · 自动接管未开启')
+    console.log(release,'· QQ 仅限 Mac 本机直连 · WebSocket · 云端不接收 QQ 回调')
+    if((running||setup)&&current.direct&&current.modelReady===false)
+      console.log('本地模型暂未就绪 · 群聊自主接话可能受限 · QQ 连接和已授权的 GPT 独立运行')
     const grants=access.list()
     for(const g of grants){
       console.log('#'+g.id,g.kind==='dm'?'私聊':'群聊',new Date(g.created).toLocaleString())
@@ -575,13 +473,11 @@ async function main(){
     const device=access.macState()
     console.log(device?'Mac 控制 · 仅本人私聊 #'+device.dm+' · 有效至 '+new Date(device.until).toLocaleString():'Mac 控制 · 关闭')
     if(access.circle())console.log('同一只鸭仔 · 已开启跨入口认人 · 按本人账号关联私聊、群聊和网页')
-    if(access.relayed()){
-      const sync=access.relayState()
-      console.log('跨渠道记忆 · '+(!sync?'未开启或等待连接':sync.failed?'同步异常，正在重试':Date.now()-Number(sync.at)>180000?'超过三分钟没有同步，请检查连接':'最近同步成功')+(sync?' · '+new Date(Number(sync.at)).toLocaleString():''))
-    }
     const archive=access.life()
     if(archive&&access.cloud.albumStatus()?.resident){
-      console.log('私有相册 · '+access.cloud.albumStatus()!.total+' 条 · 联网加载到进程内存，离线启动只读常驻记录')
+      const loadedBook=(running||setup)&&current.direct?current.album:undefined
+      console.log('私有相册 · '+access.cloud.albumStatus()!.total+' 条 · '+(loadedBook==='full'?'QQ 后台已加载完整相册':
+        loadedBook==='resident'?'QQ 后台当前使用本机常驻记忆':'尚未确认后台加载状态'))
     }else if(archive){
       const s=lifeStats(archive.rows)
       console.log('私有相册 · '+s.total+' 条 · '+s.scenes+' 段经历与故事 · 完整相册仅本人私聊和本机网页可读，单条经历可授权群聊回忆')
@@ -600,7 +496,6 @@ async function main(){
       console.log('尚无配对。使用 '+script+'--invite-dm 或 --invite-group 生成一次性配对码。')
     }else console.log('以上配对无需重新绑定。')
   }finally{
-    if(!worker&&!fileAction(command)&&command!=='--status'&&command!=='--why'&&command!=='--standby-status'&&command!=='--handoff-config'&&policyChanged(access,creds.appId))await retireOld()
     access.close()
   }
 }
@@ -615,17 +510,7 @@ const errors:Record<string,string>={
   'life-invalid':'档案格式或内容校验未通过，未写入。',
   'life-empty':'没有明确确认为私有且允许导入的条目。',
   'life-none':'未找到当前可用的私有相册，请检查身份关联、自动记忆开关及导入情况。',
-  handoff:'自动接管未连通。请确认已配置最新授权、同一 QQ 机器人密钥且平台回调验证已通过。未启动直连。',
-  'standby-config':'请先停止 QQ 后台，在本机交互式终端中操作。',
-  'handoff-identity':'本机和云端的授权或时钟不一致，请检查系统时间及接管配置。',
   'handoff-link':'需要已核对的群成员及关联私聊。请先检查 --status。',
-  'cf-setup':'未能确认配置。请核对账户 ID、Workers Scripts 编辑权限和备用服务所属账户。不要分享令牌。',
-  'pair-key':'设备授权未通过。请检查本机时间、钥匙串和原云备份设备身份。不要重建密钥。',
-  'pair-setup':'未能核实设备绑定。请再运行 --handoff-prepare 核对。不要重置密钥。',
-  'handoff-exists':'已有未验证的接管配置。请用 --handoff-url 取回上次的地址，在 QQ 平台完成验证。',
-  'standby-data':'跨渠道数据未通过校验或超过 8 MiB，未确认的回写会保留。请检查 --standby-status。',
-  'standby-identity':'身份映射已改变，跨渠道同步已停止。',
-  'standby-status':'云端备用服务暂时无法核验。',
   'cast missing':'没有找到角色包。请先下载 Yazi-Cast-v1.7.zip，或在 --cast-install 后指定文件的完整路径。',
   'cast permission':'终端无法读取角色包。请检查下载目录的访问权限，或选择你能读取的副本。',
   'cast source':'未通过三视图校验。请使用下载完整的原版 ZIP，或双击解压后选择其中的 yazi.png。',

@@ -778,3 +778,51 @@ test('preparing a callback sends a signed working copy without switching the Mac
   await assert.rejects(prime(creds,d,mock(1)),/standby-status/)
   assert.equal(count,1)
 })
+
+test('a direct QQ session serves local notes during a stalled fetch, then uses its R2 album without reconnecting',async t=>{
+  const {serve,directBot}=await import('../src/qq-online.ts')
+  const {scheduleCloud}=await import('../src/cloud-mac.ts')
+  const {dispatchEvent}=await import('@tencent-connect/qqbot-nodejs/protocol')
+  const b=diskAlbum(t)
+  await b.d.cloud.sync(b.wire,'push')
+  await b.d.cloud.arrange(b.wire,new Set(['Q2']),b.two)
+  b.d.setRelay('legacy-mode')
+  const d=b.restart()
+  const blocked=Promise.withResolvers<void>(),routes:string[]=[]
+  const request:typeof fetch=async(input,init)=>{
+    const url=new URL(String(input))
+    assert.equal(url.hostname,'yazi-memory-v2.yazi-studio-6d7e87.workers.dev')
+    routes.push(url.pathname)
+    await blocked.promise
+    if(url.pathname==='/pull')return new Response(null,{status:503})
+    return b.transport(input,init)
+  }
+  t.mock.method(globalThis,'fetch',request)
+  const finish=scheduleCloud(d.cloud,{getPassword:()=>b.secret,setPassword:()=>assert.fail('unexpected write')})
+  const sdk=directBot({appId:'demo',appSecret:'fixture'}) as any
+  const sent:string[]=[]
+  sdk.sendText=async(to:any,text:string)=>{assert.equal(to.scope,'c2c');sent.push(text)}
+  const ask=async(content:string)=>{
+    const event=dispatchEvent('C2C_MESSAGE_CREATE',{id:'msg'+sent.length,content,
+      timestamp:new Date().toISOString(),author:{user_openid:'direct'}},'demo',console)
+    assert.equal(event.action,'message')
+    if(event.action==='message')await sdk.handleInboundMessage(event.msg)
+    return sent.at(-1)??''
+  }
+  sdk.start=async()=>{
+    await sdk.emit('ready',{})
+    assert.ok(!d.relayed())
+    assert.match(await ask('旧相册'),/本机常驻的 1 条/)
+    assert.match(await ask('查回忆 水族馆'),/水族馆/)
+    blocked.resolve()
+    await finish()
+    assert.ok(routes.includes('/recover'))
+    assert.equal(d.cloud.cold(),false)
+    assert.match(await ask('翻翻旧相册'),/2 条确认过的记录/)
+    assert.match(await ask('还记得植物园吗？'),/蓝风铃/)
+    assert.doesNotMatch(d.friend(2,'cat',true).plan('还记得植物园吗？','private',Date.now())?.run()??'',/蓝风铃/)
+    assert.doesNotMatch(b.persisted(),/蓝风铃/)
+  }
+  try{await serve(sdk,d,()=>{},async()=>'本地',undefined,async()=>true)}
+  finally{blocked.resolve();await finish()}
+})

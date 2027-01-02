@@ -38,7 +38,7 @@ async function main(){
   const credentials=await qrConnect()
   if(credentials.length!==1||!credentials[0]?.appId||!credentials[0]?.appSecret) throw Error('selection')
   const {appId,appSecret}=credentials[0]
-  const bot=new QQBot({appId,appSecret,markdownSupport:false})
+  const bot=new QQBot({appId,appSecret,transport:"websocket",markdownSupport:false})
   const options={
     app:String(appId),path:join(dir,'groups.sqlite'),model:ollama(fetch,'qq'),
     send:((target,text)=>bot.sendText(target,text)) as Session['send']
