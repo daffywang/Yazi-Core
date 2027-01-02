@@ -23,7 +23,8 @@ function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',lo
   const sent:string[]=[],cloud:string[]=[],inputs:string[]=[]
   let access=new Directory(db,'bot')
   let pauseModel:(()=>Promise<void>)|undefined
-  const launch=()=>combined({app:'bot',access,path:join(folder,'core.sqlite'),clock:()=>now,pause:async()=>{},
+  const actions:string[]=[]
+  const launch=()=>combined({mac:async line=>{actions.push(line);return 'done'},app:'bot',access,path:join(folder,'core.sqlite'),clock:()=>now,pause:async()=>{},
     model:async input=>{inputs.push(JSON.stringify(input));await pauseModel?.();return local},
     gpt:async prompt=>{cloud.push(prompt);return answer(prompt)},
     send:async(_,line)=>{if(fail){fail=false;throw Error("no receipt")}sent.push(line)}})
@@ -48,13 +49,16 @@ function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',lo
     assert.match(text,/10 分钟/)
     return text.split('\n').at(-1)!
   }
-  const link=async()=>assert.match(await post('b',await ticket()),/蛤蟆子.*已关联/)
+  const link=async()=>{
+    const token=await post('b',await ticket())
+    assert.match(await post('owner',token.split('\n').at(-1)!),/蛤蟆子.*已关联/)
+  }
   const delayModel=()=>{
     const started=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>()
     pauseModel=()=>{started.resolve();return resume.promise}
     return {started:started.promise,resume:resume.resolve}
   }
-  return {admin,post,pin,ticket,link,sent,cloud,inputs,delayModel,failNext:()=>{fail=true},syncTime:()=>{now=Date.now()},advance:(ms:number)=>{now+=ms},
+  return {admin,post,pin,ticket,actions,link,sent,cloud,inputs,delayModel,failNext:()=>{fail=true},syncTime:()=>{now=Date.now()},advance:(ms:number)=>{now+=ms},
     restart(){hub.close();access.close();access=new Directory(db,'bot');hub=launch()}}
 }
 
@@ -88,11 +92,17 @@ test('link is scoped to the verified sender, latest code, lifetime, direct plain
   assert.equal(await b.post('b',current,{message_reference:{message_id:'forward'}}),'ignored')
   assert.equal(await b.post('owner','问GPT '+current),'ignored')
   assert.equal(await b.post('b','鸭仔，画一张'+current),'ignored')
+  const token=(await b.post('b',current)).split('\n').at(-1)!
+  assert.match(token,/确认身份 T-/)
+  assert.equal(b.admin.roster().linked('蛤蟆子'),undefined)
+  assert.match(await b.post('second',token),/没有关联/)
+  assert.equal(await b.post('owner',token,{message_reference:{message_id:'q'}}),'ignored')
   b.advance(601000)
+  assert.match(await b.post('owner',token),/没有关联/)
   assert.match(await b.post('b',current),/没有关联/)
   await b.link()
   assert.equal(b.admin.roster().linked('蛤蟆子'),1)
-  assert.match(await b.post('b',await b.ticket('second')),/已有私聊关联/)
+  assert.match(await b.post('second','关联群身份 蛤蟆子'),/尚未关联/)
   assert.match(await b.post('second','查看关联'),/尚未关联/)
   assert.equal(b.cloud.length,0)
   assert.equal(b.inputs.length,0)
@@ -128,7 +138,8 @@ test('linked DM recalls saved group events and own notes, never another DM, no n
   await b.post('second','我喜欢草莓')
   assert.match(await b.post('owner','群聊回忆'),/先在这里/)
   await b.link()
-  assert.match(await b.post('a',await b.ticket('second','师傅猫')),/师傅猫.*已关联/)
+  const token=await b.post('a',await b.ticket('second','师傅猫'))
+  assert.match(await b.post('second',token.split('\n').at(-1)!),/师傅猫.*已关联/)
   b.restart()
   assert.match(await b.post('owner','我上次带了什么？'),/群里你.*胶带/)
   assert.match(await b.post('owner','师傅猫喜欢吃什么？'),/师傅猫.*芒果/)
@@ -152,6 +163,7 @@ test('group can suggest a safe preference to its owner, cannot quote private rec
   const b=fixture(t)
   await b.pin()
   await b.link()
+  await b.post('owner','允许分享偏好')
   const ask=()=>b.post('b','鸭仔，下午茶吃什么？')
   await b.post('owner','我喜欢芝士蛋糕')
   assert.match(await ask(),/试试芝士蛋糕/)
@@ -1647,11 +1659,14 @@ test('circle: a name proposes a link, a verified group speaker proves it, both D
   await b.post('a','鸭仔，我喜欢芒果')
   await b.post('owner','我喜欢蓝莓')
   const line=await b.post('second','我是师傅猫')
-  assert.match(line,/确认是我 P-/)
+  assert.match(line,/签发私聊令牌 R-/)
   const verify=line.split('\n').at(-1)!
   assert.match(await b.post('b',verify),/没有关联/)
   assert.equal(b.admin.roster().linked('师傅猫'),undefined)
-  assert.match(await b.post('a',verify),/认出来啦，师傅猫/)
+  const token=(await b.post('a',verify)).split('\n').at(-1)!
+  assert.equal(b.admin.roster().linked('师傅猫'),undefined)
+  assert.match(await b.post('second',token),/认出来啦，师傅猫/)
+  assert.match(await b.post('second',token),/没有关联/)
   assert.match(await b.post('a',verify),/没有关联/)
   assert.equal(b.admin.roster().linked('师傅猫'),3)
   assert.equal(b.admin.policyFor(3)?.id,3)
@@ -1670,11 +1685,12 @@ test('circle: a name proposes a link, a verified group speaker proves it, both D
   assert.equal(cat.slot,'dm:'+snapshot.routes?.cat)
   assert.match(JSON.stringify(cat.notes),/草莓/)
   assert.doesNotMatch(JSON.stringify(cat),/蓝莓/)
-  const code=b.admin.startWeb()
   b.syncTime()
-  assert.equal(b.admin.webBook(code),undefined)
-  assert.match(await b.post('second','确认网页 '+code),/已确认/)
-  assert.match(await b.post('owner','确认网页 '+code),/过期/)
+  const issued=(await b.post('second','生成网页令牌')).split('\n').at(-1)!
+  assert.equal(b.admin.webBook(issued),undefined)
+  assert.equal(b.admin.redeemWeb(issued,true),undefined)
+  const code=b.admin.redeemWeb(issued)!
+  assert.equal(b.admin.redeemWeb(issued),undefined)
   const book=b.admin.webBook(code)!
   assert.equal(book.name,'师傅猫')
   const web=b.admin.webMemory(book.key,code)
@@ -1701,7 +1717,9 @@ test('circle: previously unseen DM gets no grant until the matching group accoun
   assert.equal(b.admin.identify('dm','new-cat','new-cat','我是师傅猫','event',start),undefined)
   assert.match(b.admin.identify('group','room','a',first.split('\n').at(-1)!,'x',start+610000)!,/没有关联/)
   const second=b.admin.identify('dm','new-cat','new-cat','我是师傅猫','event2',start+610000)!
-  assert.match(b.admin.identify('group','room','a',second.split('\n').at(-1)!,'y',start+611000)!,/认出来/)
+  const issued=b.admin.identify('group','room','a',second.split('\n').at(-1)!,'y',start+611000)!
+  assert.equal(b.admin.lookup('dm','new-cat'),undefined)
+  assert.match(b.admin.identify('dm','new-cat','new-cat',issued.split('\n').at(-1)!,'z',start+612000)!,/认出来/)
   const id=b.admin.lookup('dm','new-cat')!.id
   assert.equal(b.admin.friend(id,'new-cat',false).verifiedRole(),'师傅猫')
   assert.equal(b.admin.identify('dm','copy','copy','我是师傅猫','copy',start+620000),undefined)
@@ -1716,8 +1734,9 @@ test('circle: new group friends can prove the same name in a DM without inheriti
   await b.post('c','鸭仔，我叫小林',{},true)
   await b.post('c','鸭仔，我喜欢西瓜',{},true)
   const code=await b.post('second','我是小林')
-  assert.match(code,/确认是我/)
-  assert.match(await b.post('c',code.split('\n').at(-1)!,{},true),/认出来啦，小林/)
+  assert.match(code,/签发私聊令牌/)
+  const token=await b.post('c',code.split('\n').at(-1)!,{},true)
+  assert.match(await b.post('second',token.split('\n').at(-1)!),/认出来啦，小林/)
   assert.notEqual(b.admin.policyFor(3)?.id,3)
   assert.match(await b.post('second','我喜欢什么？'),/西瓜/)
   assert.equal(b.admin.friend(3,'second',false).verifiedRole(),undefined)
@@ -1730,12 +1749,12 @@ test('the companion web chat starts empty, uses the confirmed DM and expires imm
   await b.link()
   b.admin.enableCircle()
   const verify=(await b.post('second','我是师傅猫')).split('\n').at(-1)!
-  await b.post('a',verify)
+  const token=await b.post('a',verify)
+  await b.post('second',token.split('\n').at(-1)!)
   await b.post('owner','我喜欢蓝莓')
   await b.post('second','我喜欢草莓')
-  const code=b.admin.startWeb()
   b.syncTime()
-  await b.post('second','确认网页 '+code)
+  const code=b.admin.redeemWeb((await b.post('second','生成网页令牌')).split('\n').at(-1)!)!
   const book=b.admin.webBook(code)!
   assert.deepEqual(book.rows,[])
   const session=await serveBook(book,()=>b.admin.webBook(code)?.key,[],async()=> '好呀',b.admin.webMemory(book.key,code))
@@ -1753,4 +1772,118 @@ test('the companion web chat starts empty, uses the confirmed DM and expires imm
   await b.post('second','取消关联')
   assert.equal((await post('/book')).status,403)
   assert.equal((await post('/chat',{question:'我的自动记忆',history:[]})).status,403)
+})
+
+test('Mac authority requires the original owner DM plus local enrollment. Web, group, cat, quotes, stale events and repeats cannot execute',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  const req=(await b.post('second','我是师傅猫')).split('\n').at(-1)!
+  const token=(await b.post('a',req)).split('\n').at(-1)!
+  assert.match(await b.post('second',token),/已关联/)
+  const credential=async(line:string)=>(await b.post('owner',line)).split('\n').at(-1)!
+  const mac=()=>credential('生成Mac令牌')
+  const web=()=>credential('生成网页令牌')
+  assert.equal(await b.post('owner','Mac 电量'),'ignored')
+  assert.equal(await b.post('b','鸭仔，生成Mac令牌'),'ignored')
+  assert.match(await b.post('second','生成Mac令牌'),/没有该权限/)
+  assert.equal(b.admin.enableMac(await web()),false)
+  const old=await mac(),latest=await mac()
+  assert.match(latest,/^M-[a-f0-9]{32}$/)
+  assert.equal(b.admin.redeemWeb(latest),undefined)
+  assert.equal(b.admin.enableMac(old),false)
+  assert.equal(b.admin.enableMac(latest),true)
+  assert.equal(b.admin.enableMac(latest),false)
+  assert.equal(b.admin.macState()!.dm,1)
+  b.syncTime()
+  for(const who of ['b','a','second','imposter'])assert.equal(await b.post(who,'Mac 静音'),'ignored')
+  for(const extra of [{message_reference:{message_id:'abc'}},{mentions:[{is_you:true}]},{msg_elements:[{}]},
+      {timestamp:new Date(Date.now()-60000).toISOString()}])
+    assert.equal(await b.post('owner','Mac 静音',extra),'ignored')
+  assert.deepEqual(b.actions,[])
+  assert.equal(await b.post('owner','鸭仔，Mac 静音',{id:'mute-once'}),'done')
+  b.restart()
+  assert.equal(await b.post('owner','鸭仔，Mac 静音',{id:'mute-once'}),'ignored')
+  assert.deepEqual(b.actions,['静音'])
+  assert.equal(await b.post('owner','问GPT '+latest),'ignored')
+  assert.equal(await b.post('b','鸭仔，画一张'+token),'ignored')
+  assert.equal(b.cloud.length+b.inputs.length,0)
+  assert.equal(b.admin.macState(Date.now()+8*3600000+1000),undefined)
+  const pending=await mac()
+  assert.match(await b.post('owner','Mac 停用控制'),/已停用/)
+  assert.equal(b.admin.enableMac(pending),false)
+  assert.equal(await b.post('owner','Mac 静音'),'ignored')
+  assert.equal(b.admin.enableMac(await mac()),true)
+  const unused=await web()
+  await b.post('owner','取消关联')
+  assert.equal(b.admin.macState(),undefined)
+  assert.equal(b.admin.redeemWeb(unused),undefined)
+  assert.equal(await b.post('owner','Mac 静音'),'ignored')
+  assert.deepEqual(b.actions,['静音'])
+})
+
+test('the session fragment, original private token and new browser are distinct; only a local browser POST can enter',async t=>{
+  const {serveEntrance}=await import('../src/entrance.ts')
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  const issue=async()=>(await b.post('owner','生成网页令牌')).split('\n').at(-1)!
+  const old=await issue(),latest=await issue()
+  assert.equal(b.admin.redeemWeb(latest,false,Date.now()+301000),undefined)
+  const gate=await serveEntrance(code=>b.admin.redeemWeb(code,true))
+  t.after(gate.close)
+  const key=new URL(gate.url).hash.slice(1)
+  const post=(body:string,origin=gate.origin,secret=key)=>fetch(gate.origin+'/enter',{
+    method:'POST',body,headers:{origin,'X-Yazi-Entry':secret}})
+  const page=await (await fetch(gate.origin)).text()
+  assert.match(page,/生成网页令牌/)
+  assert.ok(!page.includes(latest)&&!page.includes(key))
+  assert.equal((await post(latest,'https://example.org')).status,403)
+  assert.equal((await post(latest,gate.origin,'other')).status,403)
+  assert.equal((await post(old)).status,403)
+  assert.equal((await post(latest)).status,204)
+  const session=await gate.session
+  assert.ok(session&&session!==latest)
+  assert.equal(b.admin.webBook(session)!.name,'蛤蟆子')
+  assert.equal(b.admin.redeemWeb(latest),undefined)
+})
+
+test('DM tokens are peer-bound, single-use, replaced by a new request and expire five minutes after issue',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  const cancelled=(await b.post('b',await b.ticket())).split('\n').at(-1)!
+  assert.match(await b.post('owner','取消关联申请'),/已取消/)
+  assert.match(await b.post('owner',cancelled),/没有关联/)
+  const first=await b.ticket()
+  const code=(await b.post('b',first)).split('\n').at(-1)!
+  assert.match(await b.post('b',first),/没有关联/)
+  const second=await b.ticket()
+  const fresh=(await b.post('b',second)).split('\n').at(-1)!
+  assert.match(await b.post('owner',code),/没有关联/)
+  assert.match(await b.post('second',fresh),/没有关联/)
+  b.advance(300001)
+  assert.match(await b.post('owner',fresh),/没有关联/)
+  assert.equal(b.admin.roster().linked('蛤蟆子'),undefined)
+  assert.equal(await b.post('b','鸭仔，确认关联 L-0123456789abcdef'),'ignored')
+  assert.equal(await b.post('owner','确认网页 W-0123456789abcdefabcd'),'ignored')
+  await b.link()
+})
+
+test('Mac actions never interpolate user input or expose arbitrary command output',async()=>{
+  const {macAction}=await import('../src/mac-actions.ts')
+  const runs:[string,string[]][]=[]
+  const fake=async(file:string,argv:string[])=>{
+    runs.push([file,argv])
+    return file.endsWith('pmset')?'private string 70%; charging':argv.includes('30')?'30':'true'
+  }
+  for(const q of ['音量 -1','音量 150','音量 30;foo','打开终端','打开计算器 && foo','任意命令','画图'])
+    assert.match(await macAction(q,fake),/可用指令/)
+  assert.deepEqual(runs,[])
+  assert.equal(await macAction('电量',fake),'Mac 电量 70%。')
+  assert.match(await macAction('音量 30',fake),/30%/)
+  assert.match(await macAction('静音',fake),/已静音/)
+  assert.match(await macAction('打开计算器',fake),/打开计算器/)
+  assert.deepEqual(runs.map(x=>x[0]),['/usr/bin/pmset','/usr/bin/osascript','/usr/bin/osascript','/usr/bin/open'])
 })

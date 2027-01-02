@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { cast,type Sheets } from './character-sheets.ts'
 import { digest,portableRows } from './lifetime-store.ts'
 import { findLife, type Life } from './lifetime.ts'
+import { reserved } from './access-signals.ts'
 import { firstPerson } from './character.ts'
 import type { Model } from './core.ts'
 
@@ -106,6 +107,7 @@ export async function serveBook(book:Snapshot,current:()=>string|undefined,art:s
         return send(200,JSON.stringify({allowed:memory.share(data.id,data.allow)}),'application/json')
       }
       if(typeof data?.question!=='string'||!data.question.trim()||data.question.length>500||!Array.isArray(data.history))return send(400)
+      if(reserved(data.question.trim())||data.history.some((t:any)=>[t?.question,t?.reply].some(v=>typeof v==='string'&&reserved(v.trim()))))return send(400)
       const history=data.history.slice(-4).filter((t:any)=>typeof t?.question==='string'&&typeof t?.reply==='string'&&
         t.question.length<=500&&t.reply.length<=600).map(({question,reply}:any)=>({question,reply}))
       if(busy||current()!==book.key)return send(409)
@@ -143,7 +145,7 @@ export async function openBook(book:Snapshot,current:()=>string|undefined,sheets
   let art:string[]=[]
   try{art=portraits(sheets)}catch{console.warn('三视图未能载入，本次使用简笔头像。')}
   const {server,url}=await serveBook(book,current,art,model,memory)
-  console.log('鸭仔小屋 v4.2 · 仅本机可用。请保留这个窗口，按 Ctrl+C 退出。\n私有入口，请勿转发或截图。\n'+url)
+  console.log('鸭仔小屋 v4.3 · 仅本机可用。请保留这个窗口，按 Ctrl+C 退出。\n私有入口，请勿转发或截图。\n'+url)
   if(process.platform==='darwin')spawn('/usr/bin/open',[url],{stdio:'ignore'}).on('error',()=>{})
   await once(server,'close')
 }

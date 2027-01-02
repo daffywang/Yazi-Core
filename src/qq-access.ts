@@ -1,4 +1,4 @@
-import {circle,initPeople,greet,confirmPerson,people,guests,startWeb,confirmWeb,webPerson} from './people.ts'
+import {circle,initPeople,greet,mintDM,redeemDM,people,webPerson,mintPrivate,redeemLocal,disableDevice,claimDevice,deviceState,guests} from './people.ts'
 import {initContinuity, projection, applyChanges, type Delta} from './continuity.ts'
 import {owner,shareScene,sharedScenes,initBook,installBook,operatorBook,type Book} from './lifetime-store.ts'
 import { VoiceTurns } from './voice.ts'
@@ -130,18 +130,27 @@ export class Directory {
     return p
   }
   identify(kind:Kind,peer:string,actor:string,text:string,event:string,now:number){
-    const room=this.circle()
-    if(!room)return
-    const dm=this.lookup(kind,peer)
-    if(kind==='dm'&&/^确认网页\s+W-[a-f0-9]{20}$/.test(text)&&dm)
-      return confirmWeb(this.db,this.app,dm.id,text.slice(-22),now)
-    if(kind==='dm'&&text.length<=60)return greet(this.db,this.app,actor,text,event,now)
-    if(kind==='group'&&dm?.id===room&&/^(?:小?鸭仔[\s，,！!：:]*)?确认是我\s+P-[a-f0-9]{20}$/.test(text)){
-      const origin=this.db.prepare('SELECT origin FROM memory_origin WHERE grant_id=?').get(room)?.origin??room
-      return confirmPerson(this.db,this.app,room,hash(this.app,'group-label',String(origin),actor),text.slice(-22),now)
+    if(/[\r\n]/.test(text)||text.length>96)return
+    const grant=this.lookup(kind,peer)
+    if(kind==='dm'){
+      if(actor!==peer)return
+      if(/^取消关联(?:申请)?$/.test(text)&&this.db.prepare('DELETE FROM introductions WHERE peer=?').run(hash(this.app,'dm',actor)).changes)
+        return '已取消这次关联申请。'
+      if(/^确认身份\s+T-[a-f0-9]{32}$/.test(text))return redeemDM(this.db,this.app,actor,text.slice(-34),now)
+      const issue=/^(?:鸭仔[，, ]*)?(?:生成|签发)(网页|Mac)令牌$/i.exec(text)
+      if(issue&&grant)return mintPrivate(this.db,this.app,grant.id,issue[1]==='网页'?'web':'mac',now)
+      if(text.length<=60)return greet(this.db,this.app,actor,text,event,now)
+    }
+    if(kind==='group'&&grant&&/^(?:小?鸭仔[\s，,！!：:]*)?签发私聊令牌\s+R-[a-f0-9]{20}$/.test(text)){
+      const origin=this.db.prepare('SELECT origin FROM memory_origin WHERE grant_id=?').get(grant.id)?.origin??grant.id
+      return mintDM(this.db,this.app,grant.id,hash(this.app,'group-label',String(origin),actor),text.slice(-22),now)
     }
   }
-  startWeb(){return startWeb(this.db,this.app,Date.now())}
+  redeemWeb(code:string,ownerOnly=false,now=Date.now()){return redeemLocal(this.db,this.app,'web',code,now,ownerOnly)}
+  enableMac(code:string,now=Date.now()){return !!redeemLocal(this.db,this.app,'mac',code,now,true)}
+  disableMac(){disableDevice(this.db,this.app)}
+  macState(now=Date.now()){return deviceState(this.db,this.app,now)}
+  claimMac(dm:number,event:string,stamp:number,now:number){return claimDevice(this.db,this.app,dm,event,stamp,now)}
   private person(code:string){return webPerson(this.db,this.app,code,Date.now())}
   webBook(code:string){
     const p=this.person(code)

@@ -25,7 +25,8 @@ import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
-const release='鸭仔 v4.2.0'
+import {macAction} from './mac-actions.ts'
+const release='鸭仔 v4.3.0'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -53,7 +54,7 @@ export function qqPictures(bot:QQBot):SendPicture{
 }
 
 export async function serve(bot:QQBot,access:Directory,update:typeof report,model=ollama(fetch,'qq'),generate=openClawArt()){
-  const hub=combined({app:bot.appId,access,model,generate,sheets:sheets.load,deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
+  const hub=combined({mac:macAction,app:bot.appId,access,model,generate,sheets:sheets.load,deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
     send:(to,answer)=>bot.sendText(to,answer)})
   let state:'online'|'connecting'|'offline'='connecting'
   let generation=0
@@ -117,7 +118,7 @@ async function run(creds:{appId:string,appSecret:string},access:Directory){
   const bot=new QQBot({...creds,markdownSupport:false})
   if(access.relayed()){
     // Outbound QQ REST only. Never open the direct QQ event socket in this mode.
-    const hub=combined({app:creds.appId,access,model:ollama(fetch,'qq'),generate:openClawArt(),sheets:sheets.load,
+    const hub=combined({mac:macAction,app:creds.appId,access,model:ollama(fetch,'qq'),generate:openClawArt(),sheets:sheets.load,
       deliver:qqPictures(bot),gpt:openClawGPT(),lookup:publicSearch(),path:join(storage,'groups.sqlite'),
       send:(to,answer)=>bot.sendText(to,answer)})
     let closed=false,relay:ReturnType<typeof openRelay>|undefined
@@ -290,31 +291,36 @@ async function main(){
     }
     if(command==='--circle-on'){
       access.enableCircle()
-      console.log('已开启跨入口认人。师傅猫可私聊发「我是师傅猫」，按提示在群里核对一次。')
+      console.log('已开启跨入口认人。师傅猫可私聊发「我是师傅猫」，由原群账号签发令牌，再回本人私聊认证。')
       return
     }
-    if(command==='--friend-web'){
+    if(command==='--mac-off'){
+      access.disableMac()
+      console.log('Mac 控制已停用，未使用的控制令牌已作废。')
+      return
+    }
+    if(command==='--mac-on'){
       if(!access.circle())throw Error('handoff-link')
-      const code=access.startWeb()
-      console.log('在你自己的 QQ 私聊发下行，限本人在这台 Mac 打开的网页使用。五分钟内有效。')
-      console.log('确认网页 '+code)
-      for(let i=0;i<300;i++){
-        const book=access.webBook(code)
-        if(book){
-          const {openBook}=await import('./lifetime-web.ts')
-          await openBook(book,()=>access.webBook(code)?.key,sheets.load,ollama(fetch,'qq'),access.webMemory(book.key,code))
-          return
-        }
-        await sleep(1000)
-      }
-      console.log('网页核对已过期，未打开任何记忆。')
+      const {readMacCode}=await import('./entrance.ts')
+      if(!access.enableMac(await readMacCode()))throw Error('mac-confirm')
+      console.log('已授权本人 QQ 私聊控制这台 Mac，8 小时有效。发「Mac 帮助」查看操作。随时可运行 '+script+'--mac-off')
       return
     }
-    if(command==='--life-web'){
-      const book=access.life()
+    if(command==='--friend-web'||command==='--life-web'){
+      if(!access.circle())throw Error('handoff-link')
+      const manage=command==='--life-web'
+      const {enterWeb}=await import('./entrance.ts')
+      const session=await enterWeb(token=>access.redeemWeb(token,manage))
+      if(!session){console.log('网页认证已结束。');return}
+      const current=()=>{
+        const person=access.webBook(session)
+        if(!person)return
+        return manage?access.life():person
+      }
+      const book=current()
       if(!book)throw Error('life-none')
       const {openBook}=await import('./lifetime-web.ts')
-      await openBook(book,()=>access.life()?.key,sheets.load,ollama(fetch,'qq'),access.webMemory(book.key))
+      await openBook(book,()=>current()?.key,sheets.load,ollama(fetch,'qq'),access.webMemory(book.key,manage?undefined:session))
       return
     }
     if(command==='--why'){
@@ -554,6 +560,8 @@ async function main(){
       for(const line of access.modelSummary(g.id)) console.log('  近 24 小时 · '+line)
     }
     cloudStatus(access.cloud)
+    const device=access.macState()
+    console.log(device?'Mac 控制 · 仅本人私聊 #'+device.dm+' · 有效至 '+new Date(device.until).toLocaleString():'Mac 控制 · 关闭')
     if(access.circle())console.log('同一只鸭仔 · 已开启跨入口认人 · 按本人账号关联私聊、群聊和网页')
     if(access.relayed()){
       const sync=access.relayState()
@@ -584,6 +592,7 @@ async function main(){
 
 const errors:Record<string,string>={
   'life-file':'下载目录未找到档案。请在 --life-install 后给出 ZIP、JSONL 或鸭仔离线网页的完整路径。',
+  'mac-confirm':'控制令牌无效或已过期，请在本人私聊生成新令牌并在 Mac 终端输入。',
   'life-link':'请先核对蛤蟆子的群身份，完成本人私聊关联。未导入历史记忆。',
   'life-replace':'已有不同档案，未覆盖。核对文件后可用 --life-replace 加文件路径整体替换。',
   'life-conflict':'候选档案或替代关系存在冲突。请指定单个已核对的文件。未写入。',

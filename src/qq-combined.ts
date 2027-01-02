@@ -1,3 +1,5 @@
+import { reserved, deviceLine, credential } from './access-signals.ts'
+import type { MacAction } from './mac-actions.ts'
 import { noSave } from './episode-merge.ts'
 import {characterFollowUp} from './story-followup.ts'
 import { voiceDirection } from './character.ts'
@@ -25,7 +27,7 @@ import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
 import { Directory, deliveryLabels, type Delivery, type Kind } from './qq-access.ts'
 
-type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {sheets?:Sheets,generate?:DrawImage,deliver?:SendPicture,access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
+type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {mac?:MacAction,sheets?:Sheets,generate?:DrawImage,deliver?:SendPicture,access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
 
 // A single small Mac runs one generation at a time. Each chat keeps its own
 // message ordering, identity checks, context, rate limits and reply handles.
@@ -47,7 +49,7 @@ function sharedModel(model:Model,clock:()=>number):Model{
   }
 }
 
-export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lookup,weather,sheets,generate,deliver,fetchImage=downloadQQImage}:Options){
+export function combined({app,mac,model,path,send,clock=Date.now,access,pause,gpt,lookup,weather,sheets,generate,deliver,fetchImage=downloadQQImage}:Options){
   const directory=access??new Directory(':memory:',app)
   const art=new DrawReplies({sheets,generate,deliver,clock,send,fetchImage})
   const run=sharedModel(model,clock)
@@ -155,13 +157,28 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
       if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>messageAgeMs)return skip('stale')
       if(access&&(!grant||stamp>=Math.floor(grant.created/1000)*1000)&&!data.attachments?.length&&!data.message_reference&&!data.msg_elements?.length&&
           (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((x:any)=>x?.is_you===true))&&!data.author?.is_bot){
+        if(deviceLine.test(text)){
+          if(!mac||!dm||!grant||data.mentions?.length||credential.test(text)||/[\r\n]/.test(text)||text.length>64)return 'ignored'
+          const line=text.replace(/^(?:小?鸭仔[\s，,！!：:]*)?\/?mac[ \t：:]*/i,'')
+          if(!access.claimMac(grant.id,event.id,stamp,now))return 'ignored'
+          let result:string
+          if(line==='停用控制'){
+            access.disableMac()
+            result='这台 Mac 的控制已停用。'
+          }else{
+            try{result=await mac(line)}catch{result='未能确认 Mac 操作结果，请在本机检查。'}
+            if(closed||access.macState(clock())?.dm!==grant.id)return 'ignored'
+          }
+          try{await send({scope:'c2c',targetId:id,msgId:event.id},result);return 'sent'}
+          catch{return 'unknown'}
+        }
         const answer=access.identify(kind,id,event.sender,text,event.id,now)
         if(answer){
           try{await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer);return 'sent'}
           catch{return 'unknown'}
         }
       }
-      if(/[PW]-[a-f0-9]{20}/i.test(text))return 'ignored'
+      if(reserved(text))return 'ignored'
       if(!grant){
         if(group&&eventType!=='GROUP_AT_MESSAGE_CREATE'&&
           !(Array.isArray(data.mentions)&&data.mentions.some((m:any)=>m?.is_you===true))) return 'ignored'
@@ -252,7 +269,7 @@ export function combined({app,model,path,send,clock=Date.now,access,pause,gpt,lo
           (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((m:any)=>m?.is_you===true))
         if(plain)event.allowListening=true
         // Link codes and commands never enter a model, search, image or social prompt.
-        if(linkToken.test(text)&&!(plain&&group&&direct&&/^确认关联\s+L-[a-f0-9]{16}$/i.test(clean(event.text)))) return 'ignored'
+        if(linkToken.test(text)) return 'ignored'
         if((archive||linkMessage.test(clean(event.text)))&&(!plain||group&&!direct||text.length>120||/[\r\n]/.test(text))) return skip('guard')
         let revision=friend?.revision()
         let verified=friend?.verifiedRole()

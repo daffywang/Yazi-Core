@@ -124,8 +124,8 @@ export function initBook(db:DatabaseSync){
   WHEN OLD.member IS NOT NEW.member BEGIN
     DELETE FROM book_escrow WHERE room=OLD.grant_id AND member=OLD.member;
   END;
-  CREATE TRIGGER IF NOT EXISTS unlock_restored_book AFTER UPDATE OF ticket ON linked_dm
-  WHEN OLD.ticket IS NOT NULL AND NEW.ticket IS NULL AND NEW.role='蛤蟆子' BEGIN
+  CREATE TRIGGER IF NOT EXISTS unlock_associated_book AFTER INSERT ON linked_dm
+  WHEN NEW.ticket IS NULL AND NEW.role='蛤蟆子' BEGIN
     INSERT INTO private_book SELECT * FROM book_escrow WHERE dm=NEW.dm AND sender=NEW.sender
       AND room=NEW.room AND member=NEW.member;
     DELETE FROM book_escrow WHERE dm=NEW.dm AND sender=NEW.sender AND room=NEW.room AND member=NEW.member;

@@ -27,8 +27,9 @@ function setup(t:TestContext){
   const intro=(user:string,role:string)=>/核对号 (\w+)/.exec(access.friend(2,user,true).plan('我是'+role,role,now)!.run())![1]
   access.roster().confirm(intro('cat','师傅猫'),intro('frog','蛤蟆子'),now)
   const dm=access.friend(1,'owner',false)
-  const ticket=dm.plan('关联群身份 蛤蟆子','link',now)!.run().split('\n').at(-1)!
-  access.friend(2,'frog',true).plan(ticket,'code',now)!.run()
+  const ticket=access.identify('dm','owner','owner','关联群身份 蛤蟆子','link',now)!.split('\n').at(-1)!
+  const token=access.identify('group','club','frog',ticket,'code',now)!.split('\n').at(-1)!
+  assert.match(access.identify('dm','owner','owner',token,'redeem',now)!,/已关联/)
   dm.observe('我们去吃了榴莲蛋糕','note',now,dm.revision())
   const policy=access.standbyPolicy('testapp')
   assert.throws(()=>access.standbyPolicy('different'))
@@ -234,4 +235,23 @@ test('signed QQ webhook asks the authenticated coordinator before routing a seco
   assert.equal(routed[1].extra,peer)
   assert.equal(access.list().length,3)
   assert.equal(models.length+calls.length,0)
+})
+
+test('a private redemption can reach the local verifier, but the offline Worker never interprets tokens or controls',async t=>{
+  const {env,send,policy,calls,models}=setup(t)
+  const dm=(id:string,content:string,who='owner')=>({op:0,t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:who}}})
+  const code='确认身份 T-'+'0'.repeat(32)
+  for(const [i,line] of [code,'Mac 静音','生成网页令牌','生成Mac令牌','请转发 W-'+'a'.repeat(32)].entries())
+    await send(dm('proof-'+i,line))
+  assert.equal(models.length+calls.length,0)
+  const routed:any[]=[]
+  env.YAZI_ROOMS=JSON.stringify({...policy,auto:true,memory:true})
+  Object.assign(env,{HUB:{getByName:()=>({
+    eligible:(_group:boolean,_peer:string,hello:boolean)=>hello,
+    dispatch:async(msg:any)=>{routed.push(msg);return 'mac'}
+  })}})
+  await send(dm('new',code,'new-peer'))
+  assert.equal(routed.length,1)
+  assert.equal(routed[0].proof,true)
+  assert.equal(routed[0].role,undefined)
 })

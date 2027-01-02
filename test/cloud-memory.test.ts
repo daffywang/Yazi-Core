@@ -174,8 +174,7 @@ test('group confidentiality follows the person through unlinks and a fresh devic
   const intro=(who:typeof g,role:string)=>/核对号 (\w+)/.exec(who.plan('我是'+role,role,now)!.run())![1]
   d.roster().setup('Kit','F')
   d.roster().confirm(intro(g,'师傅猫'),intro(f,'蛤蟆子'),now)
-  const code=a.plan('关联群身份 蛤蟆子','link',now)!.run().split('\n').at(-1)!
-  assert.match(f.plan(code,'confirm',now)!.run(),/已关联/)
+  relink(d,1,2)
   a.plan('群聊保密','privacy',now)!.run()
   a.plan('取消关联','unlink',now)!.run()
   await d.cloud.sync(wire,'push')
@@ -183,9 +182,7 @@ test('group confidentiality follows the person through unlinks and a fresh devic
   await second.cloud.sync(wire,'recover')
   const dm=second.friend(2,'direct',false)
   assert.equal(second.roster().linked('蛤蟆子'),undefined)
-  const ticket=dm.plan('关联群身份 蛤蟆子','new',now)!.run()
-  assert.match(ticket,/仍保密/)
-  second.friend(1,'frog',true).plan(ticket.split('\n').at(-1)!,'ok',now)!.run()
+  relink(second,2,1)
   assert.match(dm.plan('查看关联','state',now)!.run(),/偏好已保密/)
 })
 
@@ -421,8 +418,9 @@ function prepare41(d:Directory){
   return {dm,cat,frog,book}
 }
 function relink(d:Directory,dm:number,room:number){
-  const code=d.friend(dm,'direct',false).plan('关联群身份 蛤蟆子','ticket-'+dm,now)!.run().split('\n').at(-1)!
-  assert.match(d.friend(room,'frog',true).plan(code,'redeem-'+dm,now)!.run(),/已关联/)
+  const code=d.identify('dm','direct','direct','关联群身份 蛤蟆子','ticket-'+dm,now)!.split('\n').at(-1)!
+  const token=d.identify('group','club','frog',code,'issue-'+room,now)!.split('\n').at(-1)!
+  assert.match(d.identify('dm','direct','direct',token,'redeem-'+dm,now)!,/已关联/)
 }
 test('4.1 both encrypted copies restore the album locked to the same verified pair, or remove it after unlink',async t=>{
   const {wire,device,objects,db}=setup(t)

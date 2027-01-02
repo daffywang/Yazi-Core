@@ -1,3 +1,4 @@
+import { reserved } from '../src/access-signals.ts'
 import { enroll,managed,resolved } from './mac-pair.mjs'
 import { addressedByName } from '../src/group-attention.ts'
 import { currentReply, dialogStop, humanDirected } from '../src/dialogue.ts'
@@ -72,8 +73,12 @@ function incoming(p,frame){
   const macOnly=!!d.message_reference||!!d.msg_elements?.length||/L-[0-9a-f]{12}|[<>{}@]|https?:|www\.|[\r\n]/i.test(text)
   if(macOnly&&!p.auto)return
   if(extra&&(!p.memory||!p.auto||!p.group))return
-  const proof=/[PW]-[a-f0-9]{20}/i.test(text)
-  const hello=!!extra&&text.length<=60&&!!introduction(clean(text))&&!d.attachments?.length&&!macOnly
+  const proof=reserved(text)
+  // A prospective member has no cloud slot yet. Only the Mac can match
+  // requests and credentials against a verified original and the new peer.
+  const pairing=group?/^签发私聊令牌\s+R-[a-f0-9]{20}$/.test(text):
+    /^(?:确认身份\s+T-[a-f0-9]{32}|取消关联(?:申请)?)$/.test(text)
+  const hello=!!extra&&text.length<=60&&(!!introduction(clean(text))||pairing)&&!d.attachments?.length&&!macOnly
   return {id:d.id,group,target,role,text,quiet,macOnly,extra,hello,proof,attachment:!!d.attachments?.length,
     digest:hash(app,group,target,d.id),bucket:hash(app,group,target,actor)}
 }
@@ -189,7 +194,7 @@ export async function handle(req,env,ctx,transport=fetch){
   const room=p?.auto&&env.HUB?env.HUB.getByName(hash('router',p.appId,p.route)):undefined
   // The 4.1.1 Mac installer checks this wire version before it can pair.
   if(req.method==='GET'&&url.pathname==='/health') return json({
-    service:'yazi-qq-standby',version:'4.1.1',...(paired?{devicePairing:true,release:'4.2.0'}:{}),
+    service:'yazi-qq-standby',version:'4.1.1',...(paired?{devicePairing:true,release:'4.3.0'}:{}),
     configured:!!p,automatic:!!room
   })
   if(p?.auto&&!room)return json({},503)

@@ -1,4 +1,3 @@
-import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 
 export function initLinks(db:DatabaseSync){
@@ -28,13 +27,9 @@ export function initLinks(db:DatabaseSync){
 }
 
 export type Link={room:number,member:string,role:string,dm:number,sender:string,share:number}
-const digest=(value:string)=>createHash('sha256').update(value).digest('hex')
-const lifetime=10*60_000
 export const linkMessage=/^(?:关联群身份|确认关联|取消关联|查看关联|解除私聊关联|群聊保密|允许分享偏好|这件事保密)/
 export const linkToken=/L-[0-9a-f]{16}/i
 
-// One paired DM proves possession of a one-time challenge *from the group
-// account already verified by the owner*. A nickname is never sufficient.
 export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean){
   const [id,actor]=scope
   const current=()=>db.prepare(`SELECT l.* FROM linked_dm l
@@ -42,20 +37,9 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
     JOIN grants a ON a.id=l.dm AND a.kind='dm' JOIN grants b ON b.id=l.room AND b.kind='group' AND b.app=a.app
     WHERE l.ticket IS NULL AND ${group?'l.room=? AND l.member=?':'l.dm=? AND l.sender=?'}`).get(id,actor) as Link|undefined??db.prepare(`SELECT h.room,h.member,h.dm,h.sender,0 AS share,f.name AS role
     FROM guests h JOIN friends f ON f.grant_id=h.room AND f.member=h.member WHERE f.name IS NOT NULL AND ${group?'h.room=? AND h.member=?':'h.dm=? AND h.sender=?'}`).get(id,actor) as Link|undefined
-  function command(line:string,now:number){
-    db.prepare('DELETE FROM linked_dm WHERE ticket IS NOT NULL AND issued<?').run(now-lifetime)
+  function command(line:string,_now:number){
     const link=current()
-    if(group){
-      const match=/^确认关联\s+(L-[a-f0-9]{16})$/i.exec(line)
-      if(!match) return '请在自己的已配对私聊里发「关联群身份 师傅猫」或「关联群身份 蛤蟆子」。'
-      if(link) return '你的账号已有私聊关联。更换时请本人先解除关联。'
-      const result=db.prepare(`UPDATE linked_dm SET ticket=NULL
-        WHERE room=? AND member=? AND ticket=? AND issued BETWEEN ? AND ?
-        AND EXISTS(SELECT 1 FROM group_cast c WHERE c.grant_id=linked_dm.room
-          AND c.member=linked_dm.member AND c.role=linked_dm.role)`).run(id,actor,digest(match[1].toLowerCase()),now-lifetime,now)
-      if(!result.changes) return '没有关联。请核对发言账号和最新关联码，过期后再从本人私聊申请。'
-      return '已认出你是'+current()!.role+'。私聊和群聊已关联。'
-    }
+    if(group)return '请从新私聊发起申请，在本群用原账号签发私聊令牌，再回新私聊认证。'
     if(line==='取消关联'||line==='解除私聊关联'){
       db.prepare('DELETE FROM guests WHERE dm=? AND sender=?').run(id,actor)
       db.prepare('DELETE FROM linked_dm WHERE dm=? AND sender=?').run(id,actor)
@@ -77,19 +61,7 @@ export function linkedMemory(db:DatabaseSync,scope:[number,string],group:boolean
       return share?'群聊可按话题参考你自己的普通口味和爱好，保密项除外。':'群聊不再参考你的私聊偏好。'
     }
     if(link) return '你是'+link.role+'，本私聊已关联。'+(link.share?'群聊可按话题参考普通偏好。发「群聊保密」可关闭。':'私聊偏好已保密。')
-    const role=/^关联群身份\s*(师傅猫|蛤蟆子)$/.exec(line)?.[1]
-    if(!role) return '本私聊尚未关联。请发「关联群身份 师傅猫」或「关联群身份 蛤蟆子」。'
-    const target=db.prepare(`SELECT c.grant_id,c.member FROM group_cast c
-      JOIN grants g ON g.id=c.grant_id AND g.kind='group'
-      JOIN grants d ON d.id=? AND d.kind='dm' AND d.app=g.app
-      WHERE c.role=? AND c.member IS NOT NULL`).get(id,role)
-    if(!target) return '请先让群主在 Mac 上完成这位朋友的群账号核对。'
-    const token='L-'+randomBytes(8).toString('hex')
-    const denied=db.prepare('SELECT 1 FROM sharing_denied WHERE grant_id=? AND member=?').get(id,actor)
-    db.prepare(`INSERT OR REPLACE INTO linked_dm(dm,sender,room,member,role,issued,ticket,share)
-      VALUES(?,?,?,?,?,?,?,?)`).run(id,actor,target.grant_id,target.member,role,now,digest(token.toLowerCase()),Number(!denied))
-    if(denied) return '确认后，本私聊可回忆群里的事，私聊偏好仍保密。10 分钟内请用对应账号在群里发下行。\n鸭仔，确认关联 '+token
-    return '确认后，本私聊可回忆群里的事，群里可适时参考你自己的普通口味和爱好。私聊发「群聊保密」可关闭分享。只用你自己收到的码，10 分钟内用对应账号在群里发下行：\n鸭仔，确认关联 '+token
+    return '本私聊尚未关联。请先核对原群身份，再在这里发「关联群身份 师傅猫」或「关联群身份 蛤蟆子」。'
   }
   return {current,command}
 }
