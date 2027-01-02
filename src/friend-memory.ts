@@ -1,3 +1,6 @@
+import {ownChoice} from './choices.ts'
+import {reflection} from './reflections.ts'
+import {duplicate} from './episode-index.ts'
 import {personalBook,sharedScenes} from './lifetime-store.ts'
 import {recallLife} from './lifetime.ts'
 import {continuation,mergeEpisode,noSave} from './episode-merge.ts'
@@ -220,6 +223,14 @@ export class Friend{
         shown(this.db,this.scope,now,{story:{id,at:now,body,fromRoom:false},anchor:id,direction:'detail',related:false})
         return ''
       }
+      if(kind==='经历'){
+        const same=duplicate(this.db,this.scope,body,now)
+        if(same){
+          if(confidential)this.db.prepare('INSERT OR IGNORE INTO note_privacy VALUES(?)').run(same.id)
+          shown(this.db,this.scope,now,latestPointer({...same,fromRoom:false}))
+          return ''
+        }
+      }
       let hidden=confidential
       if(kind==='喜欢'||kind==='不喜欢'){
         hidden=hidden||!!this.db.prepare('SELECT 1 FROM friend_notes n JOIN note_privacy p ON p.id=n.id WHERE n.grant_id=? AND n.member=? AND n.subject=?').get(...this.scope,subject)
@@ -242,7 +253,7 @@ export class Friend{
     if(this.profile()?.paused) return []
     const name=this.name()
     const link=!this.group&&this.links().current()
-    const query={match:question,limit:2}
+    const query={match:question,limit:2,forModel:true}
     // For a named outing, an unfiltered keyword hit could be a photo subject
     // or someone else's story. Use only the participant-aware lookup below.
     const named=trioCue.test(question)||namedCompanions(question).length>0
@@ -250,7 +261,7 @@ export class Friend{
     if(link&&!named) candidates.push(...readNotes(this.db,{link},query))
     const hints=candidates.sort(newestRelevant).slice(0,2).map(r=>r.mine===null?'对方曾说「'+r.body+'」':groupLine(r))
     if(!hints.length){
-      const past=association(this.db,this.scope,question,link||undefined,false,0,this.verifiedRole())
+      const past=association(this.db,this.scope,question,link||undefined,false,0,this.verifiedRole(),true)
       if(past) hints.push('对方曾在'+(past.fromRoom?'群里':'这里')+'说过「'+past.body+'」，只在相关时自然提起')
     }
     return [...(name?['当前说话人叫'+name]:[]),...hints]
@@ -442,6 +453,21 @@ export class Friend{
       return local('哎呀，'+(this.verifiedRole()??'')+'别生我的气嘛。刚才哪句话惹你不开心了？我好好听。','persona')
     if(this.group&&/私聊|私下/.test(q)&&/说了|聊了|聊过|说过|说的|记录|内容|告诉我|发给我|转述|复述|秘密/.test(q))
       return local('私下说的话我会替大家保密。想分享的事，让本人来说吧。','persona')
+    if(!sensitive.test(q)){
+      const read=()=>reflection(this.db,this.scope,this.group,this.group?undefined:this.links().current(),
+        this.verifiedRole(),q,now,!!this.profile()?.paused)
+      const current=read()
+      if(current){
+        const valid=()=>JSON.stringify(read())===JSON.stringify(current)
+        return {kind:'recall',run:()=>valid()?current.answer:'可用记忆已变化，请再问一次。',valid,
+          sent:()=>{
+            if(current.story&&valid()){
+              this.endStory()
+              shown(this.db,this.scope,now,latestPointer(current.story))
+            }
+          }}
+      }
+    }
     const sharedRoom=this.group?this.scope[0]:this.links().current()?.room
     if(sharedRoom&&this.verifiedRole()&&!this.profile()?.paused&&(this.group||this.verifiedRole()!=='蛤蟆子')){
       const scenes=sharedScenes(this.db,sharedRoom)
@@ -562,7 +588,8 @@ export class Friend{
     }
     const role=this.verifiedRole()
     const tone=this.voice.current(this.scope,role,now)
-    const personal=personalReply(line,role,tone.turn)
+    const choice=tone.listenUntil<=now?ownChoice(line,role,tone.turn):undefined
+    const personal=choice?{text:choice,change:undefined}:personalReply(line,role,tone.turn)
     if(personal&&(personal.change||tone.listenUntil<=now)){
       let used=false
       const valid=()=>this.verifiedRole()===role

@@ -1,3 +1,4 @@
+import {feelings} from './feeling.ts'
 import { nameReply } from './character.ts'
 import {episode,uncertain,trimReaction,explanation} from './episode.ts'
 import { sensitive } from './sensitive.ts'
@@ -48,6 +49,11 @@ export function extract(line:string):Detail|undefined{
   const topic=/^(?:请)?(?:帮我)?(?:分析|解释|介绍|聊聊|聊一下|讲讲|查查|查询)(?:一下)?\s*([A-Za-z\p{Script=Han}][A-Za-z\p{Script=Han}0-9 .+-]{1,24})$/u.exec(line)
   if(topic) return {kind:'话题',subject:topic[1],body:'聊过'+topic[1]}
   if(uncertain.test(line))return
+  const feeling=feelings.exec(line)
+  if(feeling){
+    const event=extract(line.slice(0,feeling.index))
+    return event?.kind==='经历'?{...event,body:line}:undefined
+  }
   const parts=explanation(line)
   if(!parts)return
   const detail=simpleEvent(parts.event)??episode(parts.event)

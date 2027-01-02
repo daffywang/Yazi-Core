@@ -12,10 +12,11 @@ export async function exchange(creds:Credentials,access:Directory,request=fetch,
     if(access.relayDigest()!==digest||policyDigest(access.standbyPolicy(creds.appId))!==digest)
       throw Error('handoff-identity')
   }
-  let ack=0,changes:Delta[]=[],generation=access.relayGeneration()
+  let refreshes=0,ack=0,changes:Delta[]=[],generation=access.relayGeneration()
   for(;;){
     check()
     const snapshot=ack||force?access.workingCopy(changes):undefined
+    if(snapshot)generation=access.relayGeneration()
     const body=JSON.stringify({snapshot,ack})
     if(Buffer.byteLength(body)>8*1024*1024)throw Error('standby-data')
     const result=await request(standbyURL+'/continuity',{method:'POST',body,redirect:'error',
@@ -28,6 +29,15 @@ export async function exchange(creds:Credentials,access:Directory,request=fetch,
     if(!data.changes.length){
       if(!data.ready&&!snapshot){force=true;continue}
       if(!data.ready)throw Error('standby-data')
+      // A local correction may have landed while the request was in flight.
+      // Push the corrected projection before claiming the Mac is caught up.
+      if(access.relayGeneration()!==generation){
+        ack=0
+        changes=[]
+        force=true
+        if(++refreshes>3)throw Error('standby-data')
+        continue
+      }
       access.markRelay()
       return generation
     }

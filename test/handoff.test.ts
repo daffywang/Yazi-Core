@@ -165,3 +165,15 @@ test('offline drill needs a live Mac then two fresh cloud receipts after confirm
   assert.equal(delayed.ok,true)
   assert.equal(tries,2)
 })
+
+test('4.4 offline rehearsal waits for actual reconnection and a drained queue',async()=>{
+  const {drill}=await import('../src/qq-relay.ts')
+  const state={checkedAt:Date.now(),connected:true,callback:true,revoked:false,memory:{ready:true,waiting:1}}
+  const wait=async()=>{}
+  assert.equal((await drill('preflight',async()=>state,wait)).ok,false)
+  assert.equal((await drill('rejoin',async()=>state,wait)).ok,false)
+  let times=0
+  assert.equal((await drill('rejoin',async()=>({...state,memory:{ready:true,waiting:++times===3?0:1}}),wait)).ok,true)
+  assert.equal(times,3)
+  assert.equal((await drill('rejoin',async()=>({...state,connected:false,memory:{ready:true,waiting:0}}),wait)).ok,false)
+})

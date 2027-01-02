@@ -602,3 +602,44 @@ test('4.1.1 original backup device activates standby with no operator token and 
   assert.equal(await provision(d,creds,ask,request,wire.signPair),url)
   assert.equal(count,1)
 })
+
+test('4.4 audit verifies both copies, limits reads, reports stale snapshots and retries failed checks',async t=>{
+  const {device,wire,objects}=setup(t)
+  const d=device()
+  const {dm}=prepare41(d)
+  await d.cloud.sync(wire,'push')
+  assert.deepEqual(await d.cloud.audit(wire,now),{rev:1,album:1})
+  assert.equal(d.cloud.auditStatus().current,true)
+  const [key,value]=[...objects.entries()][0]
+  objects.delete(key)
+  assert.equal(await d.cloud.audit(wire,now+60000),undefined)
+  await assert.rejects(d.cloud.audit(wire,now+86400000))
+  assert.equal(d.cloud.auditStatus().current,false)
+  assert.ok(d.cloud.auditStatus().row?.error)
+  objects.set(key,value)
+  assert.equal(await d.cloud.audit(wire,now+86410000),undefined)
+  assert.deepEqual(await d.cloud.audit(wire,now+87000000),{rev:1,album:1})
+  dm.observe('我昨天去了大阪','new',now,dm.revision())
+  assert.equal(d.cloud.auditStatus().pending,true)
+  await assert.rejects(d.cloud.audit(wire,now,true),/changed/)
+  await d.cloud.sync(wire,'push')
+  assert.equal(d.cloud.auditStatus().current,false)
+  assert.deepEqual(await d.cloud.audit(wire,now+87600000),{rev:2,album:1})
+})
+
+test('4.4 changes during a relay upload require another projection before reporting success',async t=>{
+  const d=setup(t).device()
+  const {dm}=prepare41(d)
+  d.setRelay(policyDigest(d.standbyPolicy('demo')))
+  let sent=0
+  const generation=await exchange({appId:'demo',appSecret:'only-test'},d,async(_,init)=>{
+    const body=String(init?.body)
+    if(!sent++){
+      assert.doesNotMatch(body,/乌龙茶/)
+      dm.observe('我喜欢乌龙茶','newer',now,dm.revision())
+    }else assert.match(body,/乌龙茶/)
+    return Response.json({ready:true,changes:[]})
+  },true)
+  assert.equal(sent,2)
+  assert.equal(generation,d.relayGeneration())
+})

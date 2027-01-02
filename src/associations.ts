@@ -1,3 +1,4 @@
+import {indexEpisode,initEpisodes,nearest} from './episode-index.ts'
 import { initPeople, namedCompanions, tagPeople, trioCue, trioPartners, withPeople } from './participants.ts'
 import { neighbors } from './topic-neighbors.ts'
 import type { DatabaseSync } from 'node:sqlite'
@@ -36,6 +37,7 @@ export function saveGraph(db:DatabaseSync,raw:unknown){
 
 export function tagNote(db:DatabaseSync,id:number|bigint,body:string){
   tagPeople(db,id,body)
+  indexEpisode(db,id,body)
   tagTopics(db,id,body)
 }
 function tagTopics(db:DatabaseSync,id:number|bigint,body:string){
@@ -44,6 +46,7 @@ function tagTopics(db:DatabaseSync,id:number|bigint,body:string){
 }
 export function initTopics(db:DatabaseSync){
   initPeople(db)
+  initEpisodes(db)
   db.exec(`
     CREATE TABLE IF NOT EXISTS note_topics(
       note INTEGER NOT NULL REFERENCES friend_notes(id) ON DELETE CASCADE,
@@ -85,13 +88,12 @@ export function relationship(db:DatabaseSync,scope:Scope,link?:Link){
   const frequent=[...favorite].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([id])=>byId.get(id)?.[0]).join('、')
   return {count,familiar,frequent,first}
 }
-export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,automatic=false,now=0,self?:string){
+export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,automatic=false,now=0,self?:string,forModel=false){
   const ids=topics(line)
   // A name from the speaker's own vocabulary may never occur in the
   // public catalog. Prefer exact evidence for such a name over loose topics.
   const named=/(?:想念|想|怀念|重温|再去)(?:再)?(?:去|回到|回|玩|吃|坐|喝|逛|打|看|开)?(?:一趟|一次|那个|那家|点|些)?([\p{Script=Han}a-zA-Z0-9]{3,18}?)(?:了|呀|啊|啦|呢|吧|一趟|一次|玩|看看|走走|[。！？!？?~～ ]){0,5}$/u.exec(line.slice(0,100))?.[1]?.toLowerCase()
   const phrase=named&&!/感觉|以前|时候|那次|我们|大家|东西|真的|一起|什么|好吃|好玩|他|她|你|一下|这里|那里|师傅猫|蛤蟆子/.test(named)?named:undefined
-  if(!ids.length&&!phrase) return
   const last=automatic?db.prepare('SELECT at,note FROM recall_cooldown WHERE grant_id=? AND member=?').get(...scope):undefined
   if(last&&now-Number(last.at)<600000) return
   const stored=db.prepare('SELECT graph FROM topic_graph WHERE version=?').get(vocabulary)
@@ -106,6 +108,8 @@ export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,a
   const trio=trioCue.test(line)
   const roles=trio?trioPartners(self):namedCompanions(line)
   if(trio&&!roles.length)return
+  const match=nearest(db,scope,link,line,roles,automatic||forModel,Number(last?.note??-1))
+  if(!ids.length&&!phrase)return match
   const join=withPeople(roles)
   const rows:Row[]=[]
   for(const [grant,member] of [scope,...(link?[[link.room,link.member] as Scope]:[])]){
@@ -113,8 +117,9 @@ export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,a
       const direct=db.prepare(`SELECT n.id,n.at,n.body FROM recall_terms t JOIN friend_notes n ON n.id=t.note_id
         JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member
         WHERE t.term=? AND t.grant_id=? AND n.grant_id=? AND n.member=? AND f.paused=0 AND n.kind='经历'
+        AND (?=0 OR NOT EXISTS(SELECT 1 FROM note_privacy h WHERE h.id=n.id))
         AND instr(lower(n.body),?)>0 AND n.body<>? AND n.id<>?${join} ORDER BY n.id DESC LIMIT 1`)
-        .get(Array.from(phrase).slice(0,2).join(''),grant,grant,member,phrase,line,Number(last?.note??-1),...roles)
+        .get(Array.from(phrase).slice(0,2).join(''),grant,grant,member,Number(forModel),phrase,line,Number(last?.note??-1),...roles)
       if(direct){
         rows.push({id:Number(direct.id),at:Number(direct.at),body:String(direct.body),score:100000,fromRoom:grant!==scope[0]})
         continue
@@ -125,11 +130,14 @@ export function association(db:DatabaseSync,scope:Scope,line:string,link?:Link,a
       JOIN note_topics t ON t.topic=w.key JOIN friend_notes n ON n.id=t.note
       JOIN friends f ON f.grant_id=n.grant_id AND f.member=n.member
       WHERE n.grant_id=? AND n.member=? AND f.paused=0 AND n.kind='经历'
-      AND n.body<>? AND n.id<>?${join} GROUP BY n.id ORDER BY score DESC,n.id DESC LIMIT 1`)
-      .get(JSON.stringify(Object.fromEntries(weights)),grant,member,line,Number(last?.note??-1),...roles)
+      AND (?=0 OR NOT EXISTS(SELECT 1 FROM note_privacy h WHERE h.id=n.id))
+        AND n.body<>? AND n.id<>?${join} GROUP BY n.id ORDER BY score DESC,n.id DESC LIMIT 1`)
+      .get(JSON.stringify(Object.fromEntries(weights)),grant,member,Number(automatic||forModel),line,Number(last?.note??-1),...roles)
     if(r) rows.push({id:Number(r.id),body:String(r.body),at:Number(r.at),score:Number(r.score),fromRoom:grant!==scope[0]})
   }
-  return rows.sort((a,b)=>b.score-a.score||b.id-a.id)[0]
+  const best=rows.sort((a,b)=>b.score-a.score||b.id-a.id)[0]
+  if(!best||best.score<100000&&match&&match.score>=4)return match
+  return best
 }
 export function rememberSuggestion(db:DatabaseSync,scope:Scope,note:number,at:number){
   // The note might have been forgotten between preparing and sending a reply.

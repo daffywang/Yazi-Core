@@ -276,14 +276,14 @@ export function combined({app,mac,model,path,send,clock=Date.now,access,pause,gp
         let plan=plain&&group&&!blocked?friend!.plan(event.text,event.id,now,rule?.id):undefined
         if(group&&!direct&&(characterCue&&(!plain||plan?.kind==='unresolved')||laterCue&&!plan&&!listenCue))return skip('ambient')
         const localTurn=drawing||blocked?undefined:group&&social&&rule?social.offer(group,data,clock(),conversationStamp,
-          !!direct,follow,friend?.name(),plan,explain,handover):
+          !!direct,follow,friend?.name(),plan,explain,handover,verified):
           group&&plan&&(direct||follow&&plan.kind!=='manage')?
             {control:true,answer:async()=>plan!.run(),sent:undefined}:undefined
         if(localTurn==='quiet'||(group&&!group.mentioned&&!reason&&!localTurn&&!artFollow))
           return skip(note??(data.mentions?.length||data.message_reference||text.includes('@')?'other':
             event.photo||data.msg_elements?.length?'guard':'ambient'))
         const selected=()=>!(reason||localTurn||artFollow)||(!closed&&directory.groupRule(grant.id)?.id===rule?.id&&
-          (!localTurn||clock()-stamp<=30000))
+          (!localTurn||clock()-stamp<=30000&&(!friend||friend.verifiedRole()===verified)))
         if(!peer){
           const core=new Core({bot:app,path,role:'yazi',peer:dm?.sender,grantId:dm?grant.id:undefined,groups:group?[id]:[],rememberTurns:!!dm,model:run,
             listeningHistory:access?(sender,person)=>{

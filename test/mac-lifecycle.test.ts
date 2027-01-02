@@ -86,10 +86,11 @@ test('offline drill refuses unready configurations and restores the agent on suc
         case "$YAZI_DRILL" in
           preflight) [[ "$MODE" != "unready" ]] ;;
           baseline) echo 'YAZI_START=1798779298898' ;;
+          rejoin) exit 0 ;;
           1798779298898) [[ "$MODE" == "success" ]] ;;
           *) exit 3 ;;
         esac ;;
-      --stop|--online) exit 0 ;;
+      --stop|--online|--cloud-sync|--cloud-verify) exit 0 ;;
       *) exit 3 ;;
     esac
   `)
@@ -100,8 +101,38 @@ test('offline drill refuses unready configurations and restores the agent on suc
     const log=readFileSync(join(root,'calls'),'utf8')
     if(MODE==='unready')assert.doesNotMatch(log,/--stop|--online/)
     else{
-      assert.match(log,/--stop [\s\S]*--standby-status baseline[\s\S]*--online \n$/)
+      assert.match(log,/--stop [\s\S]*--standby-status baseline[\s\S]*--online \n/)
+      if(MODE==='success')assert.match(log,/--online \n--standby-status rejoin\n--cloud-sync \n--cloud-verify \n$/)
+      else assert.doesNotMatch(log,/rejoin|--cloud-sync/)
       assert.equal(log.match(/--online/g)?.length,1)
     }
+  }
+})
+
+test('4.6 upgrade verifies both backups without installing any files or switching channels',t=>{
+  const {root,env}=fixture(t)
+  const script=join(root,'scripts','mac-v46.sh')
+  writeFileSync(script,readFileSync(new URL('../scripts/mac-v46.sh',import.meta.url)))
+  writeFileSync(join(root,'scripts','mac-v41.sh'),readFileSync(new URL('../scripts/mac-v41.sh',import.meta.url),'utf8')
+    .replace('! -t 0','1 == 0').replaceAll(' </dev/tty',''))
+  writeFileSync(join(root,'scripts','mac-qq.sh'),`
+    echo "$1" >>"$HOME/calls"
+    case "$1" in
+      --status) echo '后台已加载 · Cloudflare 加密备份 · 开启' ;;
+      --standby-status) echo '尚未启用自动接管' ;;
+      --cloud-verify) [[ "$MODE" != "failed" ]] ;;
+      --stop|--online|--cloud-drill|--cloud-sync) exit 0 ;;
+      *) exit 3 ;;
+    esac
+  `)
+  for(const [command,MODE] of [['--check','good'],['--upgrade','good'],['--check','failed'],['--handoff','cancel']]){
+    writeFileSync(join(root,'calls'),'')
+    const run=spawnSync('/bin/bash',[script,command],{env:{...env,MODE},input:'',encoding:'utf8'})
+    const log=readFileSync(join(root,'calls'),'utf8')
+    assert.equal(run.status===0,MODE==='good',run.stdout+run.stderr)
+    assert.doesNotMatch(log,/life-install|handoff-on|circle-on/)
+    if(command==='--check')assert.doesNotMatch(log,/--stop|--online|--cloud-sync/)
+    if(command==='--upgrade')assert.match(log,/--stop\n--online\n--status\n--cloud-verify\n--cloud-drill\n--standby-status/)
+    if(command==='--handoff')assert.match(run.stdout,/跳过文件导入/)
   }
 })

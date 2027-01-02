@@ -124,7 +124,7 @@ export async function diagnose(creds:Creds,access:Directory,request=fetch){
 
 type DrillState={
   checkedAt?:number,revoked:boolean,callback:boolean,connected:boolean,
-  memory?:{ready:boolean},dm?:Diagnostic|null,group?:Diagnostic|null
+  memory?:{ready:boolean,waiting?:number},dm?:Diagnostic|null,group?:Diagnostic|null
 }
 // Both the cutoff and receipt times come from the Worker. A past success,
 // a handoff to a live Mac or only one working channel cannot pass this test.
@@ -132,7 +132,7 @@ export async function drill(phase:string,read:()=>Promise<DrillState>,
   pause:()=>Promise<void>=()=>new Promise(r=>setTimeout(r,1500))){
   const fail=(line:string)=>({ok:false,line})
   const cutoff=Number(phase)
-  if(!['preflight','baseline'].includes(phase)&&!/^\d{13}$/.test(phase))
+  if(!['preflight','baseline','rejoin'].includes(phase)&&!/^\d{13}$/.test(phase))
     return fail('测试起点无效，请重新运行离线测试。')
   let line='尚未确认 Mac 已离线。'
   for(let i=0;i<6;i++){
@@ -140,6 +140,12 @@ export async function drill(phase:string,read:()=>Promise<DrillState>,
     const s=await read()
     if(typeof s.checkedAt!=='number'||!Number.isSafeInteger(s.checkedAt)||!s.callback||s.revoked||!s.memory?.ready)
       return fail('回调或记忆尚未就绪，请先完成接管配置和首次同步。')
+    if(phase==='rejoin'){
+      if(s.connected&&s.memory.waiting===0)return {ok:true,line:'Mac 已重连，云端待写回已归零。'}
+      line=s.connected?'Mac 已连接，仍有记忆待写回。':'尚未确认 Mac 重新连接。'
+      continue
+    }
+    if(phase==='preflight'&&s.memory.waiting)return fail('还有云端记忆待写回，请等同步完成。')
     if(phase==='preflight')return s.connected?{ok:true,line:'回调、记忆和 Mac 连接已就绪。'}:
       fail('请在原 Mac 后台已连接时开始测试。')
     if(phase==='baseline'){
@@ -155,5 +161,6 @@ export async function drill(phase:string,read:()=>Promise<DrillState>,
     line='私聊 · '+describe(s.dm)+'\n群聊 · '+describe(s.group)
     if(dm&&group)return {ok:true,line:line+'\n离线测试通过 · 两路新回复均获 QQ 接受。'}
   }
+  if(phase==='rejoin')return fail(line+' 请用 --standby-status 复查。')
   return fail(line+'\n未通过离线测试，请核对事件订阅、授权成员和两路回执。')
 }

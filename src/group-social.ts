@@ -1,3 +1,4 @@
+import {invitationReply} from './choices.ts'
 import { canContinue, safe } from './listening.ts'
 import { currentReply, emotional, humanDirected } from './dialogue.ts'
 import type { Explain } from './reply-reasons.ts'
@@ -49,6 +50,7 @@ export class GroupSocial {
   private scene?:{value:typeof scenes[number],at:number}
   private sequence=0
   private joined=-Infinity
+  private invitations=0
   private pause:()=>Promise<void>
   constructor(revision:number,pause=()=>sleep(1400)){
     this.revision=revision
@@ -71,7 +73,7 @@ export class GroupSocial {
 
   // A signal from the prior version (name, @ or a specific follow-up) normally
   // takes its existing path. 'quiet' also suppresses an inferred follow-up.
-  offer(e:Event,raw:any,now:number,stamp:number,direct:boolean,follow:boolean,name:string|undefined,plan?:Action,why:Explain=()=>{},listening=false):LocalTurn|'quiet'|undefined{
+  offer(e:Event,raw:any,now:number,stamp:number,direct:boolean,follow:boolean,name:string|undefined,plan?:Action,why:Explain=()=>{},listening=false,verified?:string):LocalTurn|'quiet'|undefined{
     const {sender,id}=e
     const text=e.text.trim()
     const previous=this.last
@@ -169,6 +171,18 @@ export class GroupSocial {
     const connection=!!scene&&scene.related.test(text)&&addToScene.test(text)
     const current=scenes.find(item=>item.start.test(text))
     if(current) this.scene={value:current,at:now}
+    const offerReply=!plan&&!listening?invitationReply(text,verified,this.invitations):undefined
+    if(offerReply){
+      if(now-this.joined<60000)return quiet('cooldown')
+      return {answer:async valid=>{
+        await this.pause()
+        if(!superseded()&&valid())return offerReply
+      },sent:(reply,at)=>{
+        this.joined=at
+        this.invitations++
+        if(seq===this.sequence)this.remember(sender,{...state,at,fromDirect:false,last:{question:text,reply}})
+      }}
+    }
     if(busy&&!invited&&!connection) return quiet('ambient')
     if(agreementTopic(text)&&(/我们|咱们|谁记得|有人记得|大家|群里|约好|这周|下次/.test(text)||invited))
       return {answer:async(_,__,agreement)=>agreement()}

@@ -42,6 +42,10 @@ export class MemoryCloud{
         rev INTEGER NOT NULL DEFAULT 0,local TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL DEFAULT 0,
         error TEXT NOT NULL DEFAULT '',checked INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT -1
       );
+      CREATE TABLE IF NOT EXISTS backup_audit(
+        app TEXT PRIMARY KEY,rev INTEGER NOT NULL,at INTEGER NOT NULL,
+        error TEXT NOT NULL,album INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS memory_origin(
         grant_id INTEGER PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,origin INTEGER NOT NULL
       );
@@ -60,6 +64,37 @@ export class MemoryCloud{
     const album=archiveBook(this.db,this.app),st=this.state()
     if(album)return {total:album.rows.length,pending:!!this.db.prepare('SELECT 1 FROM book_escrow b JOIN grants g ON b.dm=g.id WHERE g.app=?').get(this.app),
       synced:!!st?.at&&st.generation===this.generation()&&!st.error}
+  }
+  auditStatus(){
+    const st=this.state()
+    const row=this.db.prepare('SELECT rev,at,error,album FROM backup_audit WHERE app=?').get(this.app) as
+      {rev:number,at:number,error:string,album:number}|undefined
+    const pending=!st?.at||!!st.error||st.generation!==this.generation()
+    return {row,pending,current:!pending&&row?.rev===st?.rev&&!!row&&!row.error}
+  }
+  // Only a completed read of both copies can certify a revision. Never
+  // advance the backup pointer or overwrite a remote copy on an audit error.
+  async audit(wire:Wire,now=Date.now(),force=false){
+    const st=this.state()
+    if(!st?.enabled||!st.at||st.pub!==wire.pub)throw Error(!st?.enabled?'disabled':!st.at?'missing':'keychain')
+    const {row,pending}=this.auditStatus()
+    if(pending)throw Error('changed')
+    const delay=row?.error||row?.rev!==st.rev?600000:86400000
+    if(!force&&row&&now>=row.at&&now-row.at<delay)return
+    const record=(error:string,album=0)=>{
+      const live=this.state()
+      if(live?.pub!==st.pub||!live.enabled||live.rev!==st.rev||live.generation!==this.generation())throw Error('changed')
+      this.db.prepare('INSERT OR REPLACE INTO backup_audit VALUES(?,?,?,?,?)').run(this.app,st.rev,now,error,album)
+    }
+    try{
+      await this.verify(wire)
+      const count=this.albumStatus()?.total??0
+      record('',count)
+      return {rev:st.rev,album:count}
+    }catch(e){
+      record(problem(e))
+      throw e
+    }
   }
   uploadStatus(){return this.progress.status()}
   graphReady(){return !!this.db.prepare('SELECT 1 FROM topic_graph WHERE version=?').get(vocabulary)}
@@ -173,6 +208,8 @@ export class MemoryCloud{
     for(const path of ['pull','recover'] as const){
       if(sha(await wire.download(path,head))!==st.local) throw Error('integrity')
     }
+    const end=await wire.request('/head')
+    if(end.rev!==head.rev||end.digest!==head.digest)throw Error('conflict')
     const current=this.transaction(()=>sha(JSON.stringify(this.snapshot())))
     if(current!==st.local||this.state()?.rev!==head.rev) throw Error('changed')
     return head.rev
@@ -235,6 +272,7 @@ export class MemoryCloud{
     if(head.rev!==st.rev) throw Error('conflict')
     const result=await wire.request('/purge',JSON.stringify({rev:head.rev}))
     if(result.rev!==head.rev+1) throw Error('remote')
+    this.db.prepare('DELETE FROM backup_audit WHERE app=?').run(this.app)
     this.db.prepare("UPDATE cloud_state SET rev=?,local='',enabled=0,at=0,checked=0,error='',generation=-1 WHERE app=?").run(result.rev,this.app)
   }
   async sync(wire:Wire,mode:'push'|'pull'|'recover'|'auto'){

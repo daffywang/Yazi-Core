@@ -1,3 +1,4 @@
+import {ownChoice} from '../src/choices.ts'
 import { reserved } from '../src/access-signals.ts'
 import { enroll,managed,resolved } from './mac-pair.mjs'
 import { addressedByName } from '../src/group-attention.ts'
@@ -97,7 +98,7 @@ function knownAnswer(msg){
   if(person)return person[1]+'是'+cast[person[1]].relation+'。'
   if(/^(?:师傅猫[和跟与、]蛤蟆子|蛤蟆子[和跟与、]师傅猫)(?:分别|都)?(?:是(?:你(?:的)?)?谁|是什么人|是?什么关系)$/.test(q))
     return '当然记得！蛤蟆子是'+cast.蛤蟆子.relation+'，师傅猫是'+cast.师傅猫.relation+'。'
-  if(!/^我/.test(line))return duckReply(line)
+  if(!/^我/.test(line))return ownChoice(line,msg.role)??duckReply(line)
 }
 
 // Per-coordinator only. Never persist QQ bearer tokens or share credentials
@@ -194,7 +195,7 @@ export async function handle(req,env,ctx,transport=fetch){
   const room=p?.auto&&env.HUB?env.HUB.getByName(hash('router',p.appId,p.route)):undefined
   // The 4.1.1 Mac installer checks this wire version before it can pair.
   if(req.method==='GET'&&url.pathname==='/health') return json({
-    service:'yazi-qq-standby',version:'4.1.1',...(paired?{devicePairing:true,release:'4.3.0'}:{}),
+    service:'yazi-qq-standby',version:'4.1.1',...(paired?{devicePairing:true,release:'4.6.0'}:{}),
     configured:!!p,automatic:!!room
   })
   if(p?.auto&&!room)return json({},503)

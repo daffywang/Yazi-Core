@@ -100,3 +100,25 @@ test('two linked people share a group, have different DM slots and never inherit
     expect(ask('我喜欢什么？')).toBeUndefined()
   })
 })
+
+test('4.6 offline reflections are confined to the same speaker and visible slots',async()=>{
+  await runInDurableObject(env.HUB.getByName('review46'),async (obj,ctx)=>{
+    const m=new StandbyMemory(ctx.storage,env.QQ_APP_SECRET,p)
+    const entry=body=>({kind:'经历',body,at:Date.now()})
+    const dm={role:'蛤蟆子'},room={...dm,group:true}
+    const ask=(who,text)=>m.answer({...who,text})
+    m.exchange({snapshot:{slots:[
+      {slot:'dm',notes:[entry('我去了水族馆，特别开心')]},
+      {slot:'蛤蟆子',notes:[entry('我和师傅猫一起去了大阪')]},
+      {slot:'师傅猫',notes:[entry('我在长沙吃了米粉')]}
+    ]}})
+    expect(ask(dm,'查相似回忆 海底隧道')).toContain('水族馆')
+    expect(ask(dm,'今天的记忆小结')).toContain('2 条经历')
+    expect(ask(room,'今天的记忆小结')).not.toMatch(/水族馆|长沙/)
+    expect(ask(room,'查相似回忆 海底隧道')).not.toContain('水族馆')
+    expect(ask(dm,'我哪次很开心？')).toContain('水族馆')
+    expect(ask(room,'我的关系图谱')).toContain('师傅猫')
+    expect(ask({...room,role:'师傅猫'},'我的关系图谱')).not.toContain('同行记录，')
+    m.clear()
+  })
+})

@@ -33,6 +33,12 @@ export function cloudStatus(cloud:MemoryCloud){
   console.log('Cloudflare 加密备份 · '+status+saved+(s?.error?' · '+(problems[s.error]??'待检查'):''))
   const book=cloud.albumStatus()
   if(book)console.log('历史相册 · '+book.total+' 条 · '+(book.synced?'已纳入加密快照':'待同步')+(book.pending?' · 待本人重新关联解锁':''))
+  const {row,pending,current}=cloud.auditStatus()
+  if(s?.enabled){
+    const message=pending?'本机有待同步内容或同步异常':!row||row.rev!==s.rev?'本版本待核验':
+      current?'两份均已解密核对 · 历史记忆 '+row.album+' 条':'未通过 · '+(problems[row.error]??'请检查')
+    console.log('D1 与 R2 自动核验 · '+message+(row?' · 上次检查 '+new Date(row.at).toLocaleString():''))
+  }
   const p=cloud.uploadStatus()
   if(p)console.log('  备份版本 '+p.rev+' · 已确认 '+p.next+'/'+p.total+' 段 · '+
     (p.resumable?'中断后可续传':'续传窗口已过，下次从头上传'))
@@ -150,7 +156,11 @@ export function scheduleCloud(cloud:MemoryCloud,keys:Keys){
   const check=()=>{
     const s=cloud.state()
     if(!active||job||!s?.enabled||Date.now()-s.checked<(s.error?120000:60000)) return
-    job=Promise.resolve().then(()=>cloud.sync(useKey(keys,cloud),'auto'))
+    job=Promise.resolve().then(async()=>{
+      const wire=useKey(keys,cloud)
+      await cloud.sync(wire,'auto')
+      if(active&&cloud.state()?.enabled&&!cloud.auditStatus().pending)await cloud.audit(wire)
+    })
       .catch(e=>{console.warn('云备份 · '+problems[problem(e)])})
       .finally(()=>{job=undefined})
   }

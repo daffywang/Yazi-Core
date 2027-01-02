@@ -39,6 +39,10 @@ if [[ "${1:-}" == "--test-offline" ]]; then
   echo "再在授权群里直接发「鸭仔，你还记得师傅猫和蛤蟆子是谁吗？」"
   read -r -p "收到两条回复，或未收到想检查结果时，按回车（15 分钟内） " </dev/tty
   YAZI_DRILL="$start" qq --standby-status
+  restore_mac
+  YAZI_DRILL=rejoin qq --standby-status
+  qq --cloud-sync
+  qq --cloud-verify
   exit 0
 fi
 if [[ "${1:-}" != "--resume" ]]; then
@@ -51,12 +55,14 @@ if [[ "${1:-}" != "--resume" ]]; then
     restart=1
     trap 'if [[ "$restart" == 1 ]]; then qq --online; fi' EXIT
   fi
-  if [[ -n "${1:-}" ]]; then
+  if [[ "${1:-}" == "--current" ]]; then
+    echo "只使用已经保存的记忆，跳过文件导入。"
+  elif [[ -n "${1:-}" ]]; then
     qq --life-install "$1"
   elif ! grep -q '私有相册 · [0-9]' <<<"$status"; then
     qq --life-install
   fi
-  echo "将完整相册加入本机加密快照，并从 D1 和 R2 分别恢复演练。"
+  echo "将当前已安装的记忆加入本机加密快照，并从 D1 和 R2 分别恢复演练。"
   qq --cloud-sync
   qq --cloud-verify
   qq --cloud-drill

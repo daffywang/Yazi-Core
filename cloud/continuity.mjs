@@ -1,3 +1,4 @@
+import {offlineReview} from './reflections.mjs'
 import { createCipheriv,createDecipheriv,hkdfSync,randomBytes } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { clean,extract } from '../src/friend-signals.ts'
@@ -121,6 +122,8 @@ export class StandbyMemory {
     }
     if(/^(?:更正|清空|删除|忘掉|忘记|恢复自动|开启自动|确认|关联|取消|本地[：:])|保密|别告诉|别记|不要记/.test(q))return
     const rows=msg.group||slot!=='dm'?shared:self.rows
+    const review=offlineReview(q,msg,all,self,rows,Date.now())
+    if(review)return review
     if(rows?.length){
       const prev=this.sql.exec('SELECT * FROM pointers WHERE slot=?',slot).toArray()[0]
       const last=prev&&prev.at>=(self.last?.at??0)?{id:this.open('pointer/'+slot,prev.packet),at:prev.at}:self.last

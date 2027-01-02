@@ -6,7 +6,7 @@ type Audience=[number,string]|{link:Link,mineOnly?:boolean,role?:string}
 export type Note=Detail&{id:number,at:number,mine:number|null,role:string|null,score:number}
 export type Query={
   match?:string,contains?:string,kinds?:Detail['kind'][],shape?:'together'|'gift',
-  oldest?:boolean,limit:number,offset?:number
+  oldest?:boolean,limit:number,offset?:number,forModel?:boolean
 }
 
 // Consecutive character pairs allow local Chinese lookup without an external
@@ -72,6 +72,7 @@ export function readNotes(db:DatabaseSync,scope:Audience,q:Query):Note[]{
       args.push(scope.role)
     }
   }
+  if(q.forModel)where.push('NOT EXISTS(SELECT 1 FROM note_privacy p WHERE p.id=n.id)')
   if(q.kinds?.length){
     where.push('n.kind IN ('+q.kinds.map(()=>'?').join(',')+')')
     args.push(...q.kinds)
