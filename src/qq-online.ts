@@ -26,7 +26,7 @@ import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
 import {macAction} from './mac-actions.ts'
-const release='鸭仔 v4.3.0'
+const release='鸭仔 v4.3.1'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')

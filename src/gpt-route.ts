@@ -1,8 +1,9 @@
+import {linkOnly,requestedSlot,summaryText,wantsLinks} from './search-reply.ts'
 import { wantsMore } from './dialogue.ts'
 import { sensitive } from './sensitive.ts'
 import { gptModel } from './openclaw-gpt.ts'
 import { firstPerson, visionPrompt } from './character.ts'
-import { pageRequest } from './web.ts'
+import { pageRequest,publicPage } from './web.ts'
 import { randomUUID } from 'node:crypto'
 import type { GPTMode } from './qq-access.ts'
 import { flightFallback, planFlight, type Draft } from './flight.ts'
@@ -14,7 +15,7 @@ export type Cloud={
   ask:(prompt:string,photo?:string,step?:'summary')=>Promise<{answer:string}|{notice:string}>
 }
 type Question={at:number,question:string}
-type Topic=Question & {version:number,reply:string,live:boolean,photo?:boolean,links?:string[],linksAt?:number,route?:string,opening?:Question,trip?:Draft}
+type Topic=Question & {version:number,reply:string,live:boolean,photo?:boolean,links?:string[],linksAt?:number,shown?:number[],route?:string,opening?:Question,trip?:Draft}
 const contextWindow=10*60_000
 
 const prefix=/^(?:(?:问\s*gpt|\/gpt)(?=\s|[：:]|$)|gpt(?=[：:])|【问\s*gpt】)[：:\s]*/i
@@ -75,7 +76,7 @@ function capabilities(text:string,cloud?:Cloud){
   const asksTools=/你(?:的)?(?:功能|能力)(?:是什么|有哪些)|你(?:现在)?(?:会干什么|能做什么|有什么功能|有哪些功能)|(?:你|鸭仔).{0,18}(?:能否|会不会|能不能|可不可以|可以|能|支持|有没有|有).{0,12}(?:联网|上网|网上查东西|搜索|浏览网页|读网页|看图|识图|识别图片)(?:功能|了吗|吗|么|啊|呀|了|嘛|呢|[?？。，,！! ]|$)|^(?:可以|能|会)?(?:上网|联网|浏览网页|搜索|看图)(?:了)?[吗么嘛?？]+/i.test(text)
   if(!asksModel&&(!asksTools||/帮我(?:搜|查|找)|(?:搜索|浏览网页|上网|联网)[，, ]*(?:一下|一下子|帮我|查|找|搜|看看|关于|[A-Za-z])/i.test(text))) return
   if(!cloud) return 'Nie～这个窗口目前使用本地 Qwen，暂未授权云端模型、识图和搜索。'
-  const web=cloud.lookup?'能搜公开资料，也能读公开 HTTPS 网页并附来源。你可以说「查一下最近的新闻」或直接贴公开链接。':'这个窗口的联网搜索和网页阅读已关闭。'
+  const web=cloud.lookup?'能搜公开资料，也能读公开 HTTPS 网页，默认直接总结，需要时可以再问我要链接。你可以说「查一下最近的新闻」或直接贴公开链接。':'这个窗口的联网搜索和网页阅读已关闭。'
   return 'Nie～'+web+'我用的是 OpenAI 的 '+gptModel+'，简单闲聊也会用本机 Qwen。'+
     (cloud.vision?'我也可以看图。':'图片识别已关闭。')+(cloud.drawing?'还会画图，你可以直接说「画一张……」。':'')+(cloud.mode==='manual'?'当前请在云端问题前加「问GPT」。':'')
 }
@@ -121,7 +122,17 @@ export class GPTRouter {
     if(sensitive.test(screened)||restricted)
       return '这条消息可能涉及敏感信息或本机操作，未发往云端。'
     const history=last&&last.version===cloud.version&&now>=last.at&&now-(last.linksAt??last.at)<contextWindow?last.links:undefined
-    const page=pageRequest(intent,history)
+    const include=wantsLinks(intent)
+    if(linkOnly(intent)){
+      if(!cloud.lookup)return '这个窗口未开启网页搜索。'
+      if(!history?.length)return '这个窗口没有对应的近期来源，请先让我搜索。'
+      this.recent=last
+      const slot=requestedSlot(intent)
+      const slots=slot!==undefined?[slot]:last?.shown??Array.from(history.keys(),i=>i+1)
+      const links=slots.flatMap(n=>history[n-1]?['['+n+'] '+history[n-1]]:[])
+      return links.join('\n')||'这条结果没有可提供的链接。'
+    }
+    const page=pageRequest(intent,last?.trip?undefined:history)
     if(page?.notice){
       if(history) this.recent=last
       return page.notice
@@ -133,17 +144,22 @@ export class GPTRouter {
     const question=page?.query??(prior?intent:raw)
     const opening=prior?.opening&&now-prior.opening.at<contextWindow?prior.opening:undefined
     const route=page?undefined:pair??prior?.route
-    const live=!!(page||lookup.test(intent)||route||(!cloud.lookup&&prior?.live))
+    const live=!!(page||include||lookup.test(intent)||route||(!cloud.lookup&&prior?.live))
     if(!command&&!prior&&!live&&!request) return
     if(live&&cloud.lookup&&route){
       const plan=planFlight(route,intent,prior?.trip,now)
       if(auto) this.recent={version:cloud.version,at:now,question:'查询航线 '+route,reply:'',live:true,route,trip:plan.draft}
       if('notice' in plan) return plan.notice
+      let report:{text:string,links?:string[]}=flightFallback(plan.flight)
       try{
         const result=await cloud.lookup({kind:'flight',trip:plan.flight})
-        if('text' in result) return result.text
+        if('text' in result) report=result
       }catch{}
-      return flightFallback(plan.flight)
+      if(report.links?.length){
+        this.recent={version:cloud.version,at:now,question:'查询航线 '+route,reply:'',live:true,
+          route,trip:plan.draft,links:report.links,linksAt:now}
+      }
+      return include?report.text:summaryText(report.text.replaceAll('Kiwi.com','Kiwi'))
     }
     if(!page&&live&&cloud.lookup&&/机票|票价|航班价格|flights?/i.test(intent))
       return '请告诉我出发和到达机场、日期、单程或往返，例如「SFO 到 PVG，1 月 15 日单程」。'
@@ -154,7 +170,7 @@ export class GPTRouter {
         const found=await cloud.lookup({kind:'web',query:question,session:this.session,...(page?.urls?{urls:page.urls}:page?.url?{url:page.url}:{})})
         if('text' in found){
           if(page?.slots) this.recent=last
-          return found.text
+          return summaryText(found.text)
         }
         sources=found.sources.map((s,i)=>page?.slots?{...s,slot:page.slots[i]}:s)
       }catch(error){return error instanceof SearchBusy?'网页服务暂时限流，请稍后再试。':'这次网页搜索没有成功，无法核实最新信息，请稍后再试。'}
@@ -163,6 +179,20 @@ export class GPTRouter {
 
     const background=prior&&JSON.stringify({起始问题:opening?.question,上一问:prior.question,上一答:prior.reply})
     const maySearch=auto&&cloud.lookup&&!live&&!prior&&!/https?:|[<>]|\\/i.test(question)
+    // Keep URLs in a per-sender, in-memory topic. Never put them in the
+    // conversational answer used as background for the next model call.
+    const finish=(body:string,rows:Source[])=>{
+      const summary=withSources(body,rows)
+      const start=opening??prior
+      this.recent={
+        version:cloud.version,at:now,question:question.slice(0,500),
+        opening:start?{at:start.at,question:start.question.slice(0,500-question.length)}:undefined,
+        reply:sensitive.test(summary)?'':summary.slice(0,500),live:true,
+        links:page?.slots?history:rows.map(s=>publicPage(s.url)??''),
+        shown:page?.slots,linksAt:page?.slots?last?.linksAt??last?.at:now
+      }
+      return include?withSources(body,rows,true):summary
+    }
     const prompt=sources?searchPrompt(question,sources,background):[
       ...(maySearch?['如果准确回答本题需要查证公开资料、近期事实或更新，单独输出 YAZI_NEEDS_WEB 让程序检索。个人问题、创作和普通聊天直接回答。']:[]),
       ...(live?['没有实时搜索。请只提供可操作的查询步骤或询问必要条件，不报价格、班次或实时数据。']:[]),
@@ -177,28 +207,28 @@ export class GPTRouter {
         if(!maySearch||!cloud.lookup) return '这个问题需要另行查证，请告诉我要搜索的公开关键词。'
         try{
           const found=await cloud.lookup({kind:'web',query:question,session:this.session})
-          if('text' in found) return found.text
+          if('text' in found) return summaryText(found.text)
           sources=found.sources
         }catch{return '这次没有搜到可核实的资料，请稍后再试。'}
         result=await cloud.ask(searchPrompt(question,sources),undefined,'summary')
       }
-      if('notice' in result) return sources?withSources(result.notice,sources):result.notice
+      if('notice' in result) return sources?finish(result.notice,sources):result.notice
       const plain=firstPerson(plainAnswer(result.answer),question)
-      if(plain==='YAZI_NEEDS_WEB') return sources?withSources('',sources):'暂时没有可核实的资料。'
-      const answer=sources?withSources(plain,sources):live?lookupAnswer(plain,route):plain
+      if(plain==='YAZI_NEEDS_WEB') return sources?finish('',sources):'暂时没有可核实的资料。'
+      if(sources)return finish(plain,sources)
+      const answer=live?summaryText(lookupAnswer(plain,route)):prior?.links?summaryText(plain)||"这次没能完成总结。":plain
       // Keep the subject through consecutive follow-ups without nesting prompts,
       // extending the opening question's expiry, or exceeding 500 question characters.
       const start=opening??prior
       if(auto) this.recent={
         version:cloud.version,at:now,question:question.slice(0,500),
         opening:start?{at:start.at,question:start.question.slice(0,500-question.length)}:undefined,
-        reply:sensitive.test(answer)?'':answer.slice(0,500),live:live||!!sources,route,
-        links:page?.slots?history:sources?.map(s=>s.url),
-        linksAt:page?.slots?last?.linksAt??last?.at:sources?now:undefined
+        reply:sensitive.test(answer)?'':answer.slice(0,500),live,route,
+        links:prior?history:undefined,shown:prior?.shown,linksAt:prior?.linksAt
       }
       return answer.slice(0,1800)
     }catch{
-      if(sources) return withSources('',sources)
+      if(sources) return finish('',sources)
       return 'GPT 暂时不可用，未重试。可以发「本地：你的问题」使用本地模型。'
     }
   }

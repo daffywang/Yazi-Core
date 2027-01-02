@@ -1,3 +1,4 @@
+import {linkOnly} from './search-reply.ts'
 import { currentReply, dialogStop, emotional, humanDirected, wantsMore } from './dialogue.ts'
 import type { Event } from './core.ts'
 
@@ -39,7 +40,7 @@ const withoutNumber=(text:string)=>text.replace(/^\d{1,2}[.、．]\s*(?!\d)/,'')
 export function queuedQuestion(text:string){
   const line=withoutNumber(text)
   if(addressedByName(line)!==undefined||dialogStop.test(line)||humanDirected.test(line))return false
-  return currentReply(line)||wantsMore(line)||continuation.test(line)||elaboration.test(line)||
+  return linkOnly(line)||currentReply(line)||wantsMore(line)||continuation.test(line)||elaboration.test(line)||
     /^(?:那它|那他|那她|那这|那你|然后呢|再说说)/.test(line)
 }
 
@@ -101,6 +102,7 @@ export class GroupAttention {
       this.recent.delete(event.sender)
       return
     }
+    if(adjacent&&linkOnly(line))return 'followup'
     if(memberMode&&adjacent&&currentReply(line))return 'followup'
     if(continuation.test(line)||elaboration.test(line)||(reference.test(line)&&(asks.test(line)||/呢[。！! ]*$/.test(line)))||
       (last.called&&(request.test(line)||asks.test(line)))||(last.flight&&flightDetail.test(line))) return 'followup'

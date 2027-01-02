@@ -44,6 +44,8 @@ test('flight requests send structured parameters only; single-date follow-ups re
   assert.match(answer,/18时10分/)
   assert.match(answer,/经 ICN/)
   assert.match(answer,/托运 1 件/)
+  assert.doesNotMatch(answer,/https?:/)
+  assert.match((await router.respond('给我购票链接',cloud,now))!,/kiwi\.com\/u\/testoffer/)
   assert.equal(payloads.length,1)
   assert.deepEqual(payloads[0].params,{name:'search-flight',arguments:kiwiArgs(single)})
   assert.match((await router.respond('只查直飞',cloud,now))!,/未返回/)
@@ -76,7 +78,8 @@ test('web search is fixed-host and results cannot replace source links with inve
   const r=await lookup({kind:'web',query:'查一下资料',session:'test-session'})
   assert.ok('sources' in r)
   assert.equal(r.sources.length,1)
-  const output=withSources('结果 [1] https://fake.invalid/',r.sources)
+  assert.equal(withSources('结果 [1] https://fake.invalid/',r.sources),'结果')
+  const output=withSources('结果 [1] https://fake.invalid/',r.sources,true)
   assert.match(output,/example.com/)
   assert.doesNotMatch(output,/fake/)
   const unsafe=['javascript:alert(1)','https://localhost/','http://example.org','https://127.0.0.1/','https://user:pass@example.com/']
@@ -122,7 +125,8 @@ test('flight fallback preserves the exact trip, supports another try and never f
   const answer=(await router.respond('明年1月15日SFO到PVG的单程经济舱机票',cloud,now))!
   assert.match(answer,/未取得可核实的票价/)
   assert.doesNotMatch(answer,/US\$/)
-  const link=new URL(answer.split('\n').at(-1)!)
+  assert.doesNotMatch(answer,/https?:|www\./i)
+  const link=new URL((await router.respond('发我链接',cloud,now))!.split(' ').at(-1)!)
   assert.equal(link.origin,'https://www.google.com')
   assert.equal(link.searchParams.get('q'),'Flights from SFO to PVG on 2027-01-15 one way for 1 adult economy')
   assert.equal(count,1)

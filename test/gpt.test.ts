@@ -431,6 +431,8 @@ test('search is opt-in and redacts local context, binding ids and credentials fr
   await post('owner','本地：查一下苹果')
   await post('owner','查一下验证码')
   await post('owner','帮我查一下公开资料')
+  assert.equal(sent.at(-1).answer,'文档在这里')
+  await post('owner','请提供链接')
   assert.match(sent.at(-1).answer,/https:\/\/example.org\/docs/)
   assert.doesNotMatch(sent.at(-1).answer,/made-up|【GPT】/)
   assert.match(called.at(-1)!,/测试内容/)

@@ -1,3 +1,4 @@
+import {summaryText,wantsLinks} from './search-reply.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { sensitive } from './gpt-route.ts'
@@ -113,12 +114,13 @@ export class Personal {
     const ownerPolicy=this.db.prepare('SELECT grant_id FROM gpt_policy WHERE app=?').get(this.app)
     if(ownerPolicy?.grant_id!==owner&&!this.list(owner).length)
       return {answer:'订阅和结果仅供已开启搜索的本人私聊使用。'}
-    if(/^(?:(?:我的|查看)提醒|(?:查看)?订阅结果)$/.test(text)){
+    if(/^(?:(?:我的|查看)提醒|(?:查看)?订阅结果)(?:[，, ]*(?:请)?(?:附上?|带上?|给我|提供)(?:网页)?链接)?$/.test(text)){
       const rows=this.db.prepare(`SELECT a.id,a.at,a.body,a.watch FROM alerts a JOIN watches w ON a.watch=w.id
         WHERE w.owner=? ORDER BY unread DESC, CASE WHEN unread THEN a.id ELSE -a.id END LIMIT 3`).all(owner) as
         {id:number,at:number,body:string,watch:number}[]
       if(!rows.length) return {answer:'暂时没有符合条件的结果。发「我的订阅」查看进度。'}
-      return {answer:rows.map(r=>'#'+r.watch+' · '+time(r.at)+'\n'+r.body).join('\n\n'),ack:Math.max(...rows.map(r=>r.id))}
+      const include=wantsLinks(text)
+      return {answer:rows.map(r=>'#'+r.watch+' · '+time(r.at)+'\n'+(include?r.body:summaryText(r.body.replaceAll('Kiwi.com','Kiwi')))).join('\n\n'),ack:Math.max(...rows.map(r=>r.id))}
     }
     const rows=this.list(owner)
     if(/^(?:我的订阅|我的追踪)$/.test(text))

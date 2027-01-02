@@ -101,7 +101,7 @@ export function flightReport(trip:Flight,data:any){
   const [from,to]=trip.route.split(' → ')
   if(data?.currency!=='USD'||data?.passengers?.adults!==trip.adults||data.passengers.children||
     data.passengers.infants||!Array.isArray(data.itineraries)) throw Error('inconsistent flight results')
-  const offers:{price:number,line:string}[]=[]
+  const offers:{price:number,line:string,url:string}[]=[]
   for(const item of data.itineraries){
     if(!Number.isFinite(item?.price)||item.price<=0||item.tripType!==(trip.round?'return':'oneway')) continue
     const out=legText(item.outbound,from,to,trip.depart,trip)
@@ -112,13 +112,14 @@ export function flightReport(trip:Flight,data:any){
     const duration=Number.isSafeInteger(minutes)&&minutes>0?' · '+Math.floor(minutes/60)+'时'+minutes%60+'分':''
     const bags=Number.isInteger(item.baggage?.checkedBag)?' · 托运 '+item.baggage.checkedBag+' 件':''
     const line='US$'+item.price+' · '+out+(back?'\n返 '+back:'')+duration+bags+link
-    offers.push({price:item.price,line})
+    offers.push({price:item.price,line,url:link.trim()})
   }
   const title=flightTitle(trip)
-  if(!offers.length) return {text:flightFallback(trip)}
-  const results=offers.sort((a,b)=>a.price-b.price).slice(0,3).map((t,i)=>(i+1)+'. '+t.line)
+  if(!offers.length) return flightFallback(trip)
+  const selected=offers.sort((a,b)=>a.price-b.price).slice(0,3)
+  const results=selected.map((t,i)=>(i+1)+'. '+t.line)
   const time=new Intl.DateTimeFormat('zh-CN',{timeZone:'America/Los_Angeles',dateStyle:'short',timeStyle:'short'}).format()
-  return {fare:offers[0],text:[title,...results,'Kiwi.com · 美西时间 '+time+' 查询，均为行程总价。起飞为当地时间，以预订页为准。'].join('\n')}
+  return {fare:selected[0],links:selected.map(t=>t.url),text:[title,...results,'Kiwi.com · 美西时间 '+time+' 查询，均为行程总价。起飞为当地时间，以预订页为准。'].join('\n')}
 }
 
 export function flightTitle(trip:Flight){
@@ -132,6 +133,6 @@ export function flightFallback(trip:Flight){
   const cabin={M:'economy',W:'premium economy',C:'business',F:'first class'}[trip.cabin]
   const query=[trip.direct?'Nonstop flights':'Flights','from',from,'to',to,'on',trip.depart,
     trip.round?'returning '+trip.back:'one way','for',trip.adults,trip.adults===1?'adult':'adults',cabin].join(' ')
-  return flightTitle(trip)+'\nKiwi.com 暂未返回匹配的报价，未取得可核实的票价。可打开 Google 机票核对条件和现价，或回复「再查一次」。\n'+
-    'https://www.google.com/travel/flights?curr=USD&q='+encodeURIComponent(query)
+  const url='https://www.google.com/travel/flights?curr=USD&q='+encodeURIComponent(query)
+  return {links:[url],text:flightTitle(trip)+'\nKiwi.com 暂未返回匹配的报价，未取得可核实的票价。可打开 Google 机票核对条件和现价，或回复「再查一次」。\n'+url}
 }
