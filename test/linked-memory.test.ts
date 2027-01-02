@@ -31,7 +31,7 @@ function fixture(t:TestContext,answer=async (_q:string)=>'我来试试看。',lo
   let hub=launch()
   t.after(()=>{hub.close();access.close();admin.close();rmSync(folder,{recursive:true,force:true})})
   const post=async(who:string,content:string,extra:Record<string,unknown>={},at=false)=>{
-    const dm=who==='owner'||who==='second'
+    const dm=who==='owner'||who==='second'||who==='new-cat'||who==='other-dm'
     const type=dm?'C2C_MESSAGE_CREATE':at?'GROUP_AT_MESSAGE_CREATE':'GROUP_MESSAGE_CREATE'
     const event=dispatchEvent(type,{id:String(++n),content,timestamp:new Date(now).toISOString(),
       ...(dm?{author:{user_openid:who}}:{group_openid:'room',author:{member_openid:who}}),...extra},'bot',console)
@@ -2008,4 +2008,91 @@ test('4.6 milestones outrank routine diary entries and a photo subject is not a 
   assert.match(report,/4 条经历.*挑了三条[\s\S]*感受有开心[\s\S]*水族馆/)
   assert.match(await b.post('owner','最难忘的是哪件事？'),/水族馆/)
   assert.doesNotMatch(await b.post('owner','我的关系图谱'),/蛤蟆子/)
+})
+
+test('new QQ friend: private hi, proof from original group, then named local hi after restart',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  assert.equal(await b.post('new-cat','hi'),'ignored')
+  assert.match(b.admin.lastEntry()!.label,/未开启/)
+  b.admin.enableCircle()
+  const sent=b.sent.length
+  const first=await b.post('new-cat','hi',{id:'new-1'})
+  assert.match(first,/我在.*我是.*群/)
+  assert.doesNotMatch(first,/师傅猫|蛤蟆子|Kit|R-|T-/)
+  assert.equal(await b.post('new-cat','hi',{id:'new-1'}),'ignored')
+  assert.equal(b.sent.length,sent+1)
+  assert.match(await b.post('new-cat','hi'),/我在/)
+  assert.match(b.admin.lastEntry()!.label,/自我介绍/)
+  assert.equal(b.admin.lookup('dm','new-cat'),undefined)
+  const ask=await b.post('new-cat','我是师傅猫')
+  assert.match(ask,/10 分钟.*@鸭仔/)
+  assert.match(b.admin.lastEntry()!.label,/原群账号/)
+  const request=ask.split('\n').at(-1)!
+  assert.match(await b.post('b',request,{},true),/没有关联/)
+  const issued=await b.post('a','<@!bot> '+request,{},true)
+  assert.match(issued,/5 分钟/)
+  const proof=issued.split('\n').at(-1)!
+  assert.match(await b.post('other-dm',proof),/没有关联/)
+  assert.equal(b.admin.lookup('dm','other-dm'),undefined)
+  assert.equal(b.admin.lookup('dm','new-cat'),undefined)
+  assert.match(await b.post('new-cat',proof),/认出来啦，师傅猫！已关联/)
+  assert.match(b.admin.lastEntry()!.label,/已关联/)
+  b.restart()
+  const id=b.admin.lookup('dm','new-cat')!.id
+  assert.equal(b.admin.policyFor(id)?.id,id)
+  assert.match(await b.post('new-cat','hi'),/师傅猫，我在/)
+  assert.match(await b.post('new-cat','在吗？'),/师傅猫，我在/)
+  assert.equal(await b.post('new-cat','Mac 电量'),'ignored')
+  assert.deepEqual([b.cloud,b.inputs,b.actions],[[],[],[]])
+})
+
+test('new QQ friend: no guide for stale, bot, quoted, attachment, credential or device events',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  const sent=b.sent.length
+  for(const extra of [{timestamp:'2020-01-01T00:00:00Z'},{author:{user_openid:'new-cat',is_bot:true}},
+    {message_reference:{message_id:'x'}},{attachments:[{content_type:'image/png'}]},{msg_elements:[{}]}])
+    assert.equal(await b.post('new-cat','hi',extra),'ignored')
+  for(const line of ['绑定 D-123456789abc','T-'+'a'.repeat(32),'Mac 电量','验证码 123456','YZ2-'+'x'.repeat(44)])
+    assert.equal(await b.post('new-cat',line),'ignored')
+  assert.equal(b.sent.length,sent)
+  b.failNext()
+  assert.equal(await b.post('new-cat','ji'),'unknown')
+  assert.match(b.admin.lastEntry()!.label,/未确认/)
+  assert.equal(b.admin.lastEntry(Date.now()+86400001),undefined)
+  assert.equal(b.admin.lookup('dm','new-cat'),undefined)
+  assert.deepEqual([b.cloud,b.inputs,b.actions],[[],[],[]])
+})
+
+test('QQ SDK sends the welcome only to the requesting C2C peer even when the local model is down',async t=>{
+  const b=fixture(t)
+  await b.pin()
+  await b.link()
+  b.admin.enableCircle()
+  const {directBot,serve}=await import('../src/qq-online.ts')
+  const bot=directBot({appId:'bot',appSecret:'fixture'})
+  const sdk=bot as any
+  const sent:{scope:string,targetId:string,msgId:string,text:string}[]=[]
+  sdk.sendText=async({scope,targetId,msgId}:any,text:string)=>{
+    assert.match(b.admin.lastEntry()!.label,/正在等待/)
+    sent.push({scope,targetId,msgId,text})
+  }
+  sdk.start=async()=>{
+    await sdk.emit('ready',{})
+    const data={id:'friend-1',content:'hi',timestamp:new Date().toISOString(),author:{user_openid:'new-cat'}}
+    const event=dispatchEvent('C2C_MESSAGE_CREATE',data,'bot',console)
+    assert.equal(event.action,'message')
+    await sdk.handleInboundMessage(event.msg)
+  }
+  await serve(bot,b.admin,()=>{},async()=>{throw Error('offline')},undefined,async()=>false,()=>{})
+  assert.equal(sent.length,1)
+  const {text,...target}=sent[0]
+  assert.deepEqual(target,{scope:'c2c',targetId:'new-cat',msgId:'friend-1'})
+  assert.match(text,/我在.*我是/)
+  assert.match(b.admin.lastEntry()!.label,/自我介绍/)
+  assert.equal(b.admin.lookup('dm','new-cat'),undefined)
 })

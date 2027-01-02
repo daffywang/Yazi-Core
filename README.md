@@ -2,6 +2,23 @@
 
 A local-first group assistant prototype for Node.js 24. TypeScript runs directly in Node. No dependency installation, external accounts or credentials required for the demo.
 
+## v4.6.4 · QQ 新好友私聊
+
+在原来运行鸭仔的 Mac 上更新。前提是群和主私聊已配置 GPT，群里的蛤蟆子已与主私聊关联。此命令开启跨入口认人，检查并启动本机 QQ 直连，旧进程会重新加载。无需导入相册、重新扫码或给新好友发管理员绑定码。
+
+```bash
+cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-friends.sh
+```
+
+1. 看到「后台已加载 · QQ 已连接」后，新好友私聊发普通文字 `hi`，鸭仔会在本机提示如何自我介绍。师傅猫也可以直接单独发送「我是师傅猫」。
+2. 她在 10 分钟内用本人原群账号从 QQ 菜单 @鸭仔，粘贴私聊回复的最后一行「鸭仔，签发私聊令牌 R-…」。只签发自己发起的申请。
+3. 她在 5 分钟内回到发起申请的私聊，发送群回复的最后一行「确认身份 T-…」。请使用单独消息，勿引用、截图或转发。令牌限原申请窗口使用一次。
+4. 收到「认出来啦，师傅猫！已关联」后，再发 `hi` 或「在吗」。已核对的两位成员可以直接收到带称呼的本机问候。运行 `bash scripts/mac-qq.sh --status` 应看到师傅猫已关联私聊。原有隐私规则继续生效，师傅猫没有 Mac 控制权。
+
+若没有回应，在发出新的 `hi` 后运行 `bash scripts/mac-qq.sh --why`，按时间核对「新好友私聊」及已关联窗口。新好友诊断只显示最近 24 小时内最后一次接入的时间与阶段，不记录消息原文、账号和令牌。无对应记录时先查本机直连和平台是否投递私聊事件。QQ 接受发送后仍需在手机确认。重复投递同一条消息不会重复引导。
+
+相册操作独立进行。`bash scripts/mac-memories.sh` 自动匹配不到文件时会在 Mac 交互式终端弹出选择框，也可以在命令后加空格，拖入原文件再回车。只有通过 79 条内容核对才会暂停 QQ 并执行迁移。取消选取、选错文件时无需重启。
+
 ## v4.6.3 · 鸭仔自己的回忆
 
 在原来已配对、相册已解锁且开启加密备份的 Mac 上运行下面一行。已有 `~/Downloads/Yazi-Album-79.jsonl` 就可以直接升级。也能识别新版私人文档 `Yazi-4.0.html`，两种文件都支持放在 `~/Yazi`。只接收与本次核对过的 79 条原文、编号、关联和口吻完全匹配的版本，不把文件名、条数或预览结果当作已导入的证据。
@@ -87,7 +104,7 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --stop && bash sc
 
 
 ```bash
-cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --circle-on && bash scripts/mac-qq.sh --stop && bash scripts/mac-qq.sh --online
+cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-friends.sh
 ```
 
 已核对并关联的身份继续有效。旧版尚未完成的申请和网页会话作废。先关闭旧网页进程，再更新后台。真实令牌只在你发起的流程中使用，不贴在工单、截图或其他聊天里。

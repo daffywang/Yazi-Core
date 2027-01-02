@@ -40,7 +40,7 @@ export async function dispatch(core:Core,bot:string,frame:unknown,send:Send){
 
 // Accept a QQ friend message only. Channel direct messages use a different identity.
 export function directEvent(bot:string,t:string,d:any):DirectEvent|null{
-  if(t!=='C2C_MESSAGE_CREATE'||d?.author?.bot||d?.group_openid||d?.author?.member_openid) return null
+  if(t!=='C2C_MESSAGE_CREATE'||d?.author?.bot||d?.author?.is_bot||d?.group_openid||d?.author?.member_openid) return null
   const sender=d?.author?.user_openid
   if(![bot,d?.id,sender].every(x=>typeof x==='string'&&x.trim()&&x.length<=256)) return null
   return {bot,id:d.id,sender,text:typeof d.content==='string'?d.content:'',...attachment(d.attachments)}

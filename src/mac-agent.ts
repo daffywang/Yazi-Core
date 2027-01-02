@@ -88,17 +88,18 @@ export const states={
   offline:'QQ 未连接，请检查网络和机器人授权',error:'后台启动失败，请检查本地存储和运行环境',
   stale:'尚未收到近期状态，请稍后再查'
 }
+export const agentRelease='4.6.4'
 type State=keyof typeof states
 type Details={modelReady?:boolean,album?:'resident'|'full',albumChecked?:boolean}
 type Health=Details&{state:State,direct:boolean}
 export function report(state:State,details:Details={}){
-  atomic(heartbeat,JSON.stringify({state,at:Date.now(),transport:'websocket',...details}))
+  atomic(heartbeat,JSON.stringify({state,at:Date.now(),transport:'websocket',release:agentRelease,...details}))
 }
 export function readHealth(path=heartbeat,now=Date.now()):Health{
   try{
-    const {state,at,transport,modelReady,album,albumChecked}=JSON.parse(readFileSync(path,'utf8'))
+    const {state,at,transport,release,modelReady,album,albumChecked}=JSON.parse(readFileSync(path,'utf8'))
     if(typeof at==='number'&&now>=at&&now-at<60000&&typeof state==='string'&&Object.hasOwn(states,state))
-      return {state:state as State,direct:transport==='websocket',...(albumChecked===true?{albumChecked:true}:{}),
+      return {state:state as State,direct:transport==='websocket'&&release===agentRelease,...(albumChecked===true?{albumChecked:true}:{}),
         modelReady:typeof modelReady==='boolean'?modelReady:undefined,
         album:album==='resident'||album==='full'?album:undefined}
   }catch{}

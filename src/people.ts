@@ -111,8 +111,8 @@ export function greet(db:DatabaseSync,app:string,actor:string,raw:string,event:s
     const request='R-'+randomBytes(10).toString('hex')
     db.prepare(`INSERT OR REPLACE INTO introductions(token,room,member,role,peer,origin,sender,issued,event,dm)
       VALUES(?,?,?,?,?,?,?,?,?,?)`).run(hash(request),room,member,cast?.role??null,peer,origin,sender,now,stamp,current?.id??null)
-    return '还没有关联。请在 10 分钟内用原群账号发送最后一行，只签发你自己申请的编号。'+
-      (cast&&active?'关联后可按现有配置使用 GPT，允许的记忆可同步至云端备用服务。':'')+
+    return '还没有关联。请在 10 分钟内用原账号回到群里，@鸭仔 并发送最后一行。只签发你自己申请的编号。'+
+      (cast&&active?'关联后可按现有配置使用 GPT，私聊偏好默认保密。':'')+
       '\n鸭仔，签发私聊令牌 '+request
   })
 }
@@ -124,7 +124,7 @@ export function mintDM(db:DatabaseSync,app:string,room:number,member:string,requ
     if(!r)return rejected
     const token=secret('T')
     db.prepare('UPDATE introductions SET credential=?,minted=? WHERE token=?').run(hash(token),now,r.token)
-    return '只限发起申请的私聊，5 分钟内有效。在那个私聊里发最后一行完成关联。\n确认身份 '+token
+    return '只限发起申请的私聊，5 分钟内有效。请回到那个私聊发送最后一行，别转发给别人。\n确认身份 '+token
   })
 }
 export function redeemDM(db:DatabaseSync,app:string,actor:string,code:string,now:number){

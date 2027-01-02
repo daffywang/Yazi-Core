@@ -1,7 +1,8 @@
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {constants,closeSync,fstatSync,lstatSync,openSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
-import {digest,loadBook,type Book} from './lifetime-store.ts'
+import {limit} from './archive-input.ts'
+import {digest,loadBook,parseBook,type Book} from './lifetime-store.ts'
 import {voiceLine,type Life} from './lifetime.ts'
 
 // Pin this one migration to the reviewed, parsed edition. Don't commit its
@@ -11,18 +12,28 @@ export const size=79
 export function complete(rows:Life[]){
   return rows.length===size&&digest({rows,reviewed:size,excluded:0,suppressed:0})===edition
 }
-export function publishedAlbum(home=homedir(),expected=edition):Book{
+export function publishedAlbum(home=homedir(),expected=edition,selected?:string):Book{
+  function check(path:string){
+    try{
+      const stat=lstatSync(path)
+      if(!stat.isFile()||stat.size>limit)return
+      const book=/\.(?:jsonl|html)$/i.test(path)?loadBook(path):
+        parseBook(new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(path)))
+      if(!book.excluded&&digest(book)===expected)return book
+    }catch{}
+  }
+  if(selected!==undefined){
+    const chosen=check(selected)
+    if(!chosen)throw Error('edition-selected')
+    return chosen
+  }
   for(const dir of [join(home,'Downloads'),join(home,'Yazi')]){
     let names:string[]
     try{names=readdirSync(dir)}catch{continue}
     for(const name of names){
-      if(!/^(?:Yazi-Album-79(?:[ _-]?\(\d+\)|[ _-]\d+)?\.jsonl|Yazi-4\.0(?:[ _-]?\(\d+\)|[ _-]\d+)?\.html)$/i.test(name))continue
-      try{
-        const path=join(dir,name)
-        if(!lstatSync(path).isFile())continue
-        const book=loadBook(path)
-        if(!book.excluded&&digest(book)===expected)return book
-      }catch{continue}
+      if(!/^(?:Yazi-Album-79(?:[ _-]?\(\d+\)|[ _-]\d+)?\.jsonl(?:\.txt)?|Yazi-4\.0(?:[ _-]?\(\d+\)|[ _-]\d+)?\.html)$/i.test(name))continue
+      const book=check(join(dir,name))
+      if(book)return book
     }
   }
   throw Error('edition-missing')

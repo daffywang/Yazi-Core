@@ -23,6 +23,18 @@ type Grant={id:number,kind:Kind,created:number}
 const hash=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
 // Local records are grant-scoped. No bot credentials or full chat transcripts.
+const entryLabels={
+  off:'当时未开启跨入口认人',
+  pending:'已收到，正在等待 QQ 确认回复',
+  plain:'请用普通文字私聊，勿引用或附图',
+  welcome:'QQ 已接受自我介绍引导，等待本人发称呼',
+  request:'QQ 已接受核对步骤，等待原群账号签发',
+  linked:'已关联，QQ 已接受确认回复',
+  retry:'QQ 已接受提示，请按最新提示操作',
+  unknown:'未确认 QQ 接受回复，请重发一条新消息'
+}
+export type EntryState=keyof typeof entryLabels
+
 export class Directory {
   private voice=new VoiceTurns()
   readonly personal:Personal
@@ -48,6 +60,7 @@ export class Directory {
         at INTEGER NOT NULL, path TEXT NOT NULL, reason TEXT NOT NULL, ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS reply_checks_grant ON reply_checks(grant_id,at,seq);
+      CREATE TABLE IF NOT EXISTS dm_entry (app TEXT PRIMARY KEY,at INTEGER NOT NULL,state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS qq_relay (app TEXT PRIMARY KEY,digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS group_rules (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -118,6 +131,15 @@ export class Directory {
     if(!group||!people(this.db,group).some(x=>x.dm===this.policy()?.id&&x.role==='蛤蟆子'))
       throw Error('handoff-link')
     this.db.prepare('INSERT OR IGNORE INTO circles VALUES(?)').run(group)
+  }
+  // One local diagnostic per bot. No peer, message, token or transcript.
+  markEntry(at:number,state:EntryState){
+    this.db.prepare('INSERT INTO dm_entry VALUES(?,?,?) ON CONFLICT(app) DO UPDATE SET at=excluded.at,state=excluded.state WHERE excluded.at>=dm_entry.at')
+      .run(this.app,at,state)
+  }
+  lastEntry(now=Date.now()){
+    const row=this.db.prepare('SELECT at,state FROM dm_entry WHERE app=? AND at BETWEEN ? AND ?').get(this.app,now-86400000,now)
+    if(row&&Object.hasOwn(entryLabels,String(row.state)))return {at:Number(row.at),label:entryLabels[row.state as EntryState]}
   }
   circle(){return circle(this.db,this.app)}
   policyFor(id:number,now=Date.now()){
@@ -430,6 +452,7 @@ export class Directory {
   clear(){
     // Removing pairings must not let a later fresh install overwrite a backup.
     this.setRelay()
+    this.db.prepare('DELETE FROM dm_entry WHERE app=?').run(this.app)
     this.db.prepare('DELETE FROM cloud_state WHERE app=?').run(this.app)
     this.db.prepare('DELETE FROM gpt_calls WHERE app IN (?,?)').run(this.app,hash(this.app,'search'))
     this.db.prepare('DELETE FROM invites WHERE app=?').run(this.app)

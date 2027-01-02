@@ -409,6 +409,10 @@ export class Friend{
       return this.db.prepare('DELETE FROM friend_notes WHERE grant_id=? AND member=? AND id=?').run(...this.scope,id).changes?'已忘记这条自动记忆。':'没有找到这条自动记忆。'
     })
     const q=line.replace(/\s+/g,'').replace(/[呀吗呢啊？?！!。~～ ]+$/,'')
+    if(!this.group&&/^(?:hi|hello|hey|你好|在吗|你在吗|嗨|哈喽)[呀啊！!。？?~～]*$/i.test(line)&&!this.listeningSession(now)){
+      const role=this.verifiedRole()
+      if(role)return local('Nie～'+role+'，我在呀！')
+    }
     if(/^(?:我的记忆状态|自动记忆状态|我的记忆统计|你记了我多少件事|你记住了我多少件事|为什么没记住)$/.test(q)){
       const status=()=>{
         const rows=this.db.prepare('SELECT kind,count(*) AS n FROM friend_notes WHERE grant_id=? AND member=? GROUP BY kind').all(...this.scope)

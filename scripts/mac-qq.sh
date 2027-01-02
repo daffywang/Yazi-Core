@@ -11,11 +11,11 @@ case "$action" in
     echo 'QQ 固定由 Mac 直连，旧版接管命令已停用。用 bash scripts/mac-qq.sh --online 启动。'
     exit 2 ;;
   --standby-status) [[ $# -eq 1 ]] || usage; echo 'QQ 云端接管已停用。以下显示本机状态。'; action=--status; set -- --status ;;
-  --cloud-album|--life-install|--life-replace|--cast-install|--cloud-export|--cloud-check-file|--cloud-restore-file) [[ $# -le 2 ]] || usage ;;
+  --check-album|--cloud-memories|--cloud-album|--life-install|--life-replace|--cast-install|--cloud-export|--cloud-check-file|--cloud-restore-file) [[ $# -le 2 ]] || usage ;;
   --group-friends|--group-confirm) [[ $# -eq 3 ]] || usage ;;
   --gpt-on) [[ $# -eq 3 && "${2:-}" =~ ^[1-9][0-9]*$ && "${3:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
   --revoke|--gpt-group) [[ $# -eq 2 && "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
-  ''|--check-album|--confirm-memories|--cloud-memories|--cloud-local|--dm|--both|--online|--status|--why|--stop|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-off|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
+  ''|--confirm-memories|--cloud-local|--dm|--both|--online|--status|--why|--stop|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-off|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
   *) usage ;;
 esac
 cd "$(dirname "$0")/.."

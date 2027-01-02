@@ -187,21 +187,23 @@ test('online boots a stopped launch agent, replaces a legacy heartbeat and leave
       }
       appendFileSync(home+'/calls',args[0]+'\\n')
       writeFileSync(home+'/Library/Application Support/YaziQQ/status.json',
-        JSON.stringify({at:Date.now(),transport:'websocket',state:'online',modelReady:false}))
+        JSON.stringify({at:Date.now(),transport:'websocket',release:process.env.RELEASE,state:'online',modelReady:false}))
     }
     syncBuiltinESMExports()
   `)
   const storage=join(root,'Library','Application Support','YaziQQ')
   mkdirSync(storage,{recursive:true})
-  for(const MODE of ['down','legacy','direct']){
+  const RELEASE=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
+  for(const MODE of ['down','legacy','previous','direct']){
+    if(MODE==='previous')writeFileSync(join(storage,'status.json'),JSON.stringify({at:Date.now(),state:'online',transport:'websocket',release:'4.6.3'}))
     if(MODE==='legacy')writeFileSync(join(storage,'status.json'),JSON.stringify({at:Date.now(),state:'online'}))
     writeFileSync(join(root,'calls'),'')
     const r=spawnSync(process.execPath,['--import',preload,'src/qq-online.ts','--online'],{
-      env:{HOME:root,MODE,PATH:process.env.PATH},encoding:'utf8',timeout:15000})
+      env:{HOME:root,MODE,RELEASE,PATH:process.env.PATH},encoding:'utf8',timeout:15000})
     assert.equal(r.status,0,r.stderr+r.stdout)
     assert.match(r.stdout,/后台已加载 · QQ 已连接/)
     assert.match(r.stdout,/本地模型暂未就绪/)
-    assert.equal(readFileSync(join(root,'calls'),'utf8'),MODE==='down'?'bootstrap\n':MODE==='legacy'?'kickstart\n':'')
+    assert.equal(readFileSync(join(root,'calls'),'utf8'),MODE==='down'?'bootstrap\n':MODE!=='direct'?'kickstart\n':'')
   }
 })
 
@@ -221,4 +223,26 @@ test('memory upgrade checks the source before stopping and requires an active wo
     assert.deepEqual(log,FAIL?commands.slice(0,FAIL==='--cloud-memories'?4:commands.indexOf(FAIL)+1):commands)
     assert.equal(run.status===0,FAIL==='')
   }
+})
+
+test('new friend upgrade enables the verified circle before online, independent of any album file',t=>{
+  const {root,env}=fixture(t)
+  const script=join(root,'scripts','mac-friends.sh')
+  writeFileSync(script,readFileSync(new URL('../scripts/mac-friends.sh',import.meta.url)))
+  const run=spawnSync('/bin/bash',[script],{env,encoding:'utf8'})
+  assert.equal(run.status,0,run.stderr+run.stdout)
+  assert.match(run.stdout,/CLI --circle-on[\s\S]*CLI --online/)
+  assert.doesNotMatch(run.stdout,/--stop|--cloud|--check-album|--relink/)
+})
+
+test('selected album path is passed intact on both checks and never on restart',t=>{
+  const {root,env}=fixture(t)
+  const script=join(root,'scripts','mac-memories.sh')
+  writeFileSync(script,readFileSync(new URL('../scripts/mac-memories.sh',import.meta.url)))
+  writeFileSync(join(root,'scripts','mac-qq.sh'),'echo "$# $1 $2" >>"$HOME/calls"\n')
+  const run=spawnSync('/bin/bash',[script,'data files/album (1).jsonl'],{cwd:root,env,encoding:'utf8'})
+  assert.equal(run.status,0,run.stderr)
+  const file=join(root,'data files','album (1).jsonl')
+  assert.equal(readFileSync(join(root,'calls'),'utf8'),
+    '2 --check-album '+file+'\n1 --stop \n2 --cloud-memories '+file+'\n1 --online \n1 --confirm-memories \n')
 })

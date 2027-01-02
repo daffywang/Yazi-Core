@@ -25,7 +25,7 @@ import type { Lookup } from './online-search.ts'
 import type { Cloud } from './gpt-route.ts'
 import type { AskGPT } from './openclaw-gpt.ts'
 import type { Session } from './qq-session.ts'
-import { Directory, deliveryLabels, type Delivery, type Kind } from './qq-access.ts'
+import { Directory, deliveryLabels, type Delivery, type EntryState, type Kind } from './qq-access.ts'
 
 type Options=Pick<Session,'app'|'model'|'path'|'send'|'clock'> & {mac?:MacAction,sheets?:Sheets,generate?:DrawImage,deliver?:SendPicture,access?:Directory,pause?:()=>Promise<void>,weather?:typeof forecast,gpt?:AskGPT,lookup?:Lookup,fetchImage?:(url:string)=>Promise<ImageBytes>}
 
@@ -54,6 +54,9 @@ export function combined({app,mac,model,path,send,clock=Date.now,access,pause,gp
   const art=new DrawReplies({sheets,generate,deliver,clock,send,fetchImage})
   const run=sharedModel(model,clock)
   const characters=new RecentCharacters()
+  // Fresh friend requests bypass the regular, authorized conversation queue.
+  // Suppress redelivery of the same event, never a second distinct greeting.
+  const arrivals=new Map<string,number>()
   type Peer={core:Core,attention:GroupAttention,active:number,removed:boolean}
   const peers=new Map<number,Peer>()
   let closed=false
@@ -155,6 +158,17 @@ export function combined({app,mac,model,path,send,clock=Date.now,access,pause,gp
       }
       const skip=(why:Reason)=>{trace(why);return 'ignored' as const}
       if(!Number.isFinite(stamp)||stamp>now+30000||now-stamp>messageAgeMs)return skip('stale')
+      const newcomer=!!(access&&dm&&!grant)
+      const entry=(state:EntryState)=>{
+        if(newcomer&&!closed)try{access!.markEntry(now,state)}catch{}
+      }
+      if(newcomer){
+        const key=JSON.stringify([id,event.id])
+        for(const [k,until] of arrivals)if(until<now)arrivals.delete(k)
+        if(arrivals.has(key))return 'ignored'
+        if(arrivals.size>=1024)arrivals.delete(arrivals.keys().next().value!)
+        arrivals.set(key,stamp+messageAgeMs)
+      }
       if(access&&(!grant||stamp>=Math.floor(grant.created/1000)*1000)&&!data.attachments?.length&&!data.message_reference&&!data.msg_elements?.length&&
           (!data.mentions?.length||Array.isArray(data.mentions)&&data.mentions.every((x:any)=>x?.is_you===true))&&!data.author?.is_bot){
         if(deviceLine.test(text)){
@@ -172,12 +186,31 @@ export function combined({app,mac,model,path,send,clock=Date.now,access,pause,gp
           try{await send({scope:'c2c',targetId:id,msgId:event.id},result);return 'sent'}
           catch{return 'unknown'}
         }
-        const answer=access.identify(kind,id,event.sender,text,event.id,now)
-        if(answer){
-          try{await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer);return 'sent'}
-          catch{return 'unknown'}
+        let answer=access.identify(kind,id,event.sender,text,event.id,now)
+        let stage:EntryState='retry'
+        if(newcomer){
+          if(answer){
+            if(access.lookup('dm',id))stage='linked'
+            else if(answer.includes('签发私聊令牌'))stage='request'
+          }else if(text&&text.length<=120&&!reserved(text)&&!linkToken.test(text)&&!sensitive.test(text)&&
+                   !/绑定|[DG]-[0-9a-f]{12}|[<>\r\n@]/i.test(text)){
+            if(!access.circle())entry('off')
+            else{
+              const intro=/^(?:鸭仔[，, ]*)?(?:我是|我叫|关联群身份)/.test(text)
+              stage=intro?'retry':'welcome'
+              answer=intro?'这个称呼还没核对上。请用原群里的称呼再试，或请群主在 Mac 查看关联状态。':
+                'Nie～我在呀！我还没认出这个私聊。请发「我是」加上你在群里的称呼，再用原群账号确认。'
+            }
+          }
         }
-      }
+        if(answer){
+          entry('pending')
+          try{await send({scope:dm?'c2c':'group',targetId:id,msgId:event.id},answer)}
+          catch{entry('unknown');return 'unknown'}
+          entry(stage)
+          return 'sent'
+        }
+      }else if(newcomer)entry('plain')
       if(reserved(text))return 'ignored'
       if(!grant){
         if(group&&eventType!=='GROUP_AT_MESSAGE_CREATE'&&

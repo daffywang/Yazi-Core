@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { dispatchEvent } from '@tencent-connect/qqbot-nodejs/protocol'
-import { agentPlist, credentials, readHealth, readState, needsRestart } from '../src/mac-agent.ts'
+import { agentRelease, agentPlist, credentials, readHealth, readState, needsRestart } from '../src/mac-agent.ts'
 import { directBot, serve, stalled } from '../src/qq-online.ts'
 import { Directory } from '../src/qq-access.ts'
 
@@ -42,7 +42,9 @@ test('launch arguments protect file paths, report stale health as unknown',t=>{
   writeFileSync(path,JSON.stringify({at:1000,state:'online'}))
   assert.equal(readState(path,1001),'online')
   assert.ok(needsRestart(readHealth(path,1001))) // legacy relay heartbeat
-  writeFileSync(path,JSON.stringify({at:1000,state:'online',transport:'websocket',modelReady:false,album:'resident'}))
+  writeFileSync(path,JSON.stringify({at:1000,state:'online',transport:'websocket'}))
+  assert.ok(needsRestart(readHealth(path,1001))) // previous direct build
+  writeFileSync(path,JSON.stringify({at:1000,state:'online',transport:'websocket',release:agentRelease,modelReady:false,album:'resident'}))
   assert.deepEqual(readHealth(path,1001),{direct:true,state:'online',modelReady:false,album:'resident'})
   assert.ok(!needsRestart(readHealth(path,1001)))
   assert.equal(readState(path,61000),'stale')

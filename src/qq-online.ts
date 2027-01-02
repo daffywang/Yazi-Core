@@ -21,10 +21,10 @@ import { artPrompt } from './draw.ts'
 import { combined } from './qq-combined.ts'
 import { paths, reasons } from './reply-reasons.ts'
 import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
-import { credentials, install, label, loaded, prepare, readHealth, needsRestart, restart, report, states, storage } from './mac-agent.ts'
+import { agentRelease, credentials, install, label, loaded, prepare, readHealth, needsRestart, restart, report, states, storage } from './mac-agent.ts'
 
 import {macAction} from './mac-actions.ts'
-const release='鸭仔 v4.6.3'
+const release='鸭仔 v'+agentRelease
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -254,7 +254,7 @@ async function main(){
       // On a repeat run the complete matching installation can be reused.
       if(existing.offlineTotal===size)await warmAlbum(access.cloud,memoryKeys)
       const installed=complete(access.life()?.rows??[])
-      const book=installed?undefined:publishedAlbum()
+      const book=installed&&!process.argv[3]?undefined:publishedAlbum(undefined,undefined,process.argv[3])
       if(command==='--check-album'){
         console.log('已核对 '+size+' 条原始记录、编号和口吻 · '+(installed?'当前已安装此版本':'准备合并')+'。')
         return
@@ -317,6 +317,12 @@ async function main(){
       const {openBook}=await import('./lifetime-web.ts')
       await openBook(book,()=>current()?.key,sheets.load,ollama(fetch,'qq'),access.webMemory(book.key,manage?undefined:session))
       return
+    }
+    if(command==='--status'||command==='--why'||setup){
+      if(!access.circle())console.log('跨入口认人未开启 · 已关联群主可运行 bash scripts/mac-friends.sh')
+      const last=access.lastEntry()
+      if(last)console.log('新好友私聊 · 最近收到',new Date(last.at).toLocaleString(),'·',last.label)
+      else if(command==='--why')console.log('新好友私聊 · 近 24 小时没有接入记录。请核对本机连接和 QQ 消息投递。')
     }
     if(command==='--why'){
       console.log(release,'· 本机最近 24 小时 · 每个窗口最多 12 条 · 按接收时间从新到旧 · 不记录正文和发言人')
@@ -534,6 +540,7 @@ async function main(){
 
 const errors:Record<string,string>={
   tiered:problems.tiered,
+  'edition-selected':'无法读取所选文件或内容与核对过的 79 条不符。请重新下载原文件并检查终端的文件访问权限。',
   'edition-missing':'请将已核对的 Yazi-Album-79.jsonl 或新版 Yazi-4.0.html 放在下载目录或 ~/Yazi。未找到完整匹配的版本。',
   'album-pending':'尚未确认 QQ 已加载全部记忆。后台会继续尝试，请稍后用 --confirm-memories 核对。',
   'life-invalid':'档案格式或内容校验未通过，未写入或上传。',
@@ -579,5 +586,5 @@ if(import.meta.main??(process.argv[1]&&realpathSync(process.argv[1])===import.me
     try{report(['model','offline','keychain'].includes(e.message)?e.message:'error')}catch{}
   }else if(e.message?.startsWith('cloud:')) console.error('云备份 · '+problems[e.message.slice(6)])
   else console.error(errors[e.message]??'操作失败，请检查运行环境及本地数据目录权限。')
-  process.exitCode=1
+  process.exitCode=e.message==='edition-missing'?3:1
 })
