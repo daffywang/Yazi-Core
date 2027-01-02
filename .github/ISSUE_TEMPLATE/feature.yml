@@ -1,0 +1,54 @@
+name: 功能需求
+description: 定义一个可单独验收的用户行为
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: 仅使用虚构样例。请勿粘贴真实消息、账号、私人相册、密钥或带身份信息的截图。
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 优先级
+      options:
+        - P0 · 影响权限、数据或核心可用性
+        - P1 · 阻塞当前版本验收
+        - P2 · 计划内改进
+        - P3 · 探索
+    validations:
+      required: true
+  - type: dropdown
+    id: lead
+    attributes:
+      label: 主责部门
+      options:
+        - AI 核心
+        - 产品开发
+        - 基础设施
+        - 内容与创意
+        - 质量保障
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 用户场景与范围
+      description: 写明入口、角色、目标、排除项、PRD 编号和目标版本。未知项标为待确认。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 可复现的验收条件
+      description: 每条给出前提、动作、可观察结果。至少包含一个成功路径和一个拒绝或失败路径。
+      placeholder: |
+        - [ ] 已授权测试用户执行指定操作后，能看到预期结果。
+        - [ ] 未授权用户执行相同操作时，无法读取受限内容。
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 协作、风险及回滚
+      description: 写明协作角色、依赖工单、接口、数据变化、权限、费用与回滚路径。无影响时写明原因。
+    validations:
+      required: true

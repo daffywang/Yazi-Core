@@ -1,0 +1,44 @@
+name: 故障报告
+description: 提交可复现、已脱敏的异常
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: 仅提交最小复现。涉及真实泄露、账号或凭据时，私下报告给 Owner，工单中只保留脱敏影响范围。
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 影响级别
+      options:
+        - P0 · 可能越权、数据丢失或核心服务中断
+        - P1 · 核心功能异常或阻塞验收
+        - P2 · 有替代路径的局部故障
+        - P3 · 轻微体验问题
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 版本和环境
+      description: 提供版本或提交号、入口、运行环境和发生时间（含时区），不要包含设备名或账号。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最小复现步骤
+      description: 使用合成数据说明身份角色、前提、动作顺序、复现频率。
+    validations:
+      required: true
+  - type: textarea
+    id: observations
+    attributes:
+      label: 预期、实际与影响
+      description: 分别描述期望行为、观察到的结果、受影响范围和临时恢复办法。仅附脱敏错误类别或计数。
+    validations:
+      required: true
+  - type: textarea
+    id: retest
+    attributes:
+      label: 修复与复测记录
+      description: 由工程和 QA 后续补充关联 PR、复测环境、回归用例、结果和剩余风险。
