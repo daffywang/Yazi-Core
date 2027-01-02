@@ -77,29 +77,6 @@ if [[ "${1:-}" != "--resume" ]]; then
   echo "打开 https://q.qq.com/#/apps?tab=1 选择鸭仔，进入开发设置 → 事件订阅与回调。暂不切换。"
   read -r -p "准备好复制 Webhook 地址时按回车 " </dev/tty
   qq --circle-on
-  qq --handoff-prepare
-  echo "确认能设置 Webhook 后再停止直连。切换时请不要复制其他内容。"
-  read -r -p "准备好切换时按回车，暂不切换可按 Ctrl+C " </dev/tty
-  qq --stop
-  echo "现在选择 Webhook，在回调配置的请求地址栏按 Cmd+V。保留整个路径，https:// 只出现一次。"
-  echo "接收事件配置 → 部分接收。选择 C2C_MESSAGE_CREATE、GROUP_AT_MESSAGE_CREATE，有全量权限再选 GROUP_MESSAGE_CREATE。"
-  echo "保存并等 QQ 验证通过。已验证的配置不用重复设置。"
-  echo "如果中断，可用 bash scripts/mac-qq.sh --handoff-url 重新复制，再运行 bash scripts/mac-v41.sh --resume。"
-  read -r -p "回调验证通过后按回车继续 " </dev/tty
 fi
-# A control-plane challenge on its own cannot establish a live Mac relay.
-# Only switch to relay mode after verifying both features.
-check="$(qq --standby-status)"
-printf '%s\n' "$check"
-if ! grep -q '自动接管 · 已收到平台回调验证请求' <<<"$check" || ! grep -q '跨渠道记忆 ·' <<<"$check"; then
-  echo '未确认回调和记忆功能。请检查配置后再用 --resume。若尚未启用 QQ 回调，可用 --online 恢复本机。'
-  exit 1
-fi
-if [[ "${1:-}" == "--resume" ]]; then qq --stop; fi
-if ! qq --handoff-on; then
-  echo '接管连接尚未确认。请检查网络和 --standby-status 后重试 --resume。避免同时开启 QQ 直连和回调。'
-  exit 1
-fi
-qq --standby-status
-echo "请在私聊和群聊各发一次消息。模拟关机并自动恢复可运行 bash scripts/mac-v41.sh --test-offline。"
-echo "使用 bash scripts/mac-qq.sh --standby-status 核对两路结果。请保留恢复密钥。"
+# Keep the old entry points, use the same preflight and verified switch.
+exec bash scripts/mac-always.sh

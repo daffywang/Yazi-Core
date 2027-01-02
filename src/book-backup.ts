@@ -1,3 +1,4 @@
+import {albumRows} from './album-cache.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Life } from './lifetime.ts'
 import { digest, parseBook, portableRows } from './lifetime-store.ts'
@@ -11,14 +12,17 @@ export function archiveBook(db:DatabaseSync,app:string):ArchivedBook|undefined{
   if(records.length>1)throw Error('integrity')
   if(records.length){
     const {data,...meta}=records[0]
-    return {...meta,rows:JSON.parse(String(data))} as ArchivedBook
+    return {...meta,rows:albumRows(db,String(data),String(meta.digest),true)} as ArchivedBook
   }
 }
-export function restoreBook(db:DatabaseSync,app:string,b:ArchivedBook){
+export function validateBook(b:ArchivedBook){
   if(!Array.isArray(b.rows)||!b.rows.length||b.rows.length>5000||!Number.isSafeInteger(b.updated)||b.updated<1)
     throw Error('integrity')
   const checked=parseBook(portableRows(b.rows).map(r=>JSON.stringify(r)).join('\n'))
   if(digest(checked)!==b.digest||JSON.stringify(checked.rows)!==JSON.stringify(b.rows))throw Error('integrity')
+}
+export function restoreBook(db:DatabaseSync,app:string,b:ArchivedBook){
+  validateBook(b)
   const o=db.prepare(`SELECT d.id AS dm,g.id AS room,l.dm AS linked
     FROM grants d JOIN grants g ON g.app=d.app
     JOIN friends f ON d.id=f.grant_id AND f.member=?

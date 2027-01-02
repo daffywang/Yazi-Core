@@ -643,3 +643,138 @@ test('4.4 changes during a relay upload require another projection before report
   assert.equal(sent,2)
   assert.equal(generation,d.relayGeneration())
 })
+
+import {preferences,defaults} from '../src/album-preferences.ts'
+import {portableRows} from '../src/lifetime-store.ts'
+import {prime} from '../src/relay-memory.ts'
+import {mkdtempSync,rmSync,writeFileSync,symlinkSync,statSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+
+function diskAlbum(t:TestContext){
+  const backend=setup(t)
+  const home=mkdtempSync(join(tmpdir(),'yazi-tier-'))
+  const path=join(home,'access.sqlite')
+  let d=new Directory(path,'demo')
+  d.redeem('dm','direct',d.issue('dm',now),now)
+  d.redeem('group','club',d.issue('group',now),now)
+  d.cloud.attach(backend.wire.pub,true)
+  const {book,dm}=prepare41(d)
+  dm.observe('我昨天去了水族馆','recent',now,0)
+  const two=parseBook(portableRows([...book.rows,{...book.rows[0],id:'Q2',event:'单独的藏书测试片段',title:'旧街'}])
+    .map(r=>JSON.stringify(r)).join('\n'))
+  const sql=new DatabaseSync(path)
+  t.after(()=>{sql.close();d.close();rmSync(home,{recursive:true,force:true})})
+  return {...backend,d,sql,home,book,two,restart(){d.close();d=new Directory(path,'demo');return d},
+    persisted(){return String(sql.prepare('SELECT data FROM private_book').get()!.data)}}
+}
+test('cloud album preserves sharing, restores both copies and never pushes a cold subset',async t=>{
+  const b=diskAlbum(t),{d,wire}=b
+  d.webMemory(d.life()!.key).share('Q1',true)
+  await d.cloud.sync(wire,'push')
+  assert.deepEqual(await d.cloud.arrange(wire,new Set(['Q1']),b.two),{rev:2,total:2,resident:1})
+  assert.equal(d.webMemory(d.life()!.key).share('Q1'),true)
+  assert.equal(d.webMemory(d.life()!.key).share('Q2'),false)
+  assert.match(b.persisted(),/蓝风铃/)
+  assert.doesNotMatch(b.persisted(),/藏书测试片段/)
+  assert.equal(d.cloud.auditStatus().current,true)
+  const cold=b.restart()
+  assert.equal(cold.life()!.rows.length,1)
+  assert.equal(cold.cloud.albumStatus()!.total,2)
+  assert.match(cold.friend(1,'direct',false).plan('翻翻旧相册','q',now)!.run(),/云端相册有 2 条.*常驻的 1 条/)
+  assert.throws(()=>cold.workingCopy(),/cloud-album/)
+  assert.throws(()=>cold.installLife(b.book,true),/tiered/)
+  await assert.rejects(cold.cloud.erase(wire),/tiered/)
+  const broken=client(b.secret,async()=>{throw Error('offline')})
+  cold.friend(1,'direct',false).observe('我去过大阪','new',now+1,0)
+  await assert.rejects(cold.cloud.sync(broken,'push'))
+  assert.equal((await wire.request('/head')).rev,2)
+  await cold.cloud.sync(wire,'push')
+  assert.equal(cold.life()!.rows.length,2)
+  assert.equal(cold.cloud.albumStatus()?.resident,1)
+  assert.equal(await cold.cloud.verify(wire),3)
+  const test=await cold.cloud.drill(wire)
+  assert.deepEqual(test.d1,test.r2)
+  assert.equal(test.d1.ok&&test.d1.life,2)
+  const restored=b.device(true)
+  await restored.cloud.sync(wire,'recover')
+  relink(restored,2,1)
+  assert.deepEqual(restored.life()?.rows,b.two.rows)
+  assert.equal(restored.memoryCount(2),2)
+  assert.equal((await b.restart().cloud.exportFile(wire)).report.life,2)
+  const again=b.restart()
+  await again.cloud.arrange(wire,new Set(['Q2']))
+  assert.doesNotMatch(b.persisted(),/蓝风铃/)
+  const online=b.restart()
+  assert.equal(await online.cloud.fullLocal(wire),2)
+  assert.equal(b.restart().life()?.rows.length,2)
+  assert.equal((await wire.request('/head')).rev,3)
+})
+test('no local eviction on conflicting input, damaged backups or a concurrent note',async t=>{
+  const b=diskAlbum(t),{d,wire}=b
+  const keep=new Set(['Q1'])
+  await d.cloud.sync(wire,'push')
+  const altered=structuredClone(b.two)
+  altered.rows[0].event='不同的经历'
+  await assert.rejects(d.cloud.arrange(wire,keep,altered),/album-diff/)
+  await assert.rejects(d.cloud.arrange(wire,new Set(['Q3']),b.two),/selection/)
+  assert.equal((await wire.request('/head')).rev,1)
+  let fail=false
+  const damaged=client(b.secret,async(u,opts)=>{
+    if(fail&&String(u).endsWith('/recover'))throw Error('damaged')
+    if(String(u).endsWith('/push'))fail=true
+    return b.transport(u,opts)
+  })
+  await assert.rejects(d.cloud.arrange(damaged,keep,b.two))
+  assert.match(b.persisted(),/藏书测试片段/)
+  assert.equal(d.cloud.cold(),false)
+  let checks=0
+  const during=client(b.secret,async(u,opts)=>{
+    if(String(u).endsWith('/recover')&&++checks===2)
+      d.friend(1,'direct',false).observe('我昨天去了杭州','changed',now+5,0)
+    return b.transport(u,opts)
+  })
+  await assert.rejects(d.cloud.arrange(during,keep,b.two),/changed/)
+  assert.match(b.persisted(),/藏书测试片段/)
+  await d.cloud.arrange(wire,keep,b.two)
+  assert.doesNotMatch(b.persisted(),/藏书测试片段/)
+  const cold=b.restart()
+  b.db.exec("UPDATE blocks SET data='corrupt'")
+  await cold.cloud.hydrate(wire)
+  assert.deepEqual(cold.life()?.rows,b.two.rows)
+  await assert.rejects(cold.cloud.verify(wire))
+})
+test('album preferences are private, restricted to IDs and refuse linked files',t=>{
+  const {home}=diskAlbum(t)
+  const path=join(home,'Yazi','keep.txt')
+  assert.equal(preferences(home).size,defaults.length)
+  assert.equal(statSync(path).mode&0o077,0)
+  writeFileSync(path,'Q1 # test\nQ2\n')
+  assert.deepEqual([...preferences(home)],['Q1','Q2'])
+  writeFileSync(path,'../../file')
+  assert.throws(()=>preferences(home),/selection/)
+  rmSync(path)
+  symlinkSync(join(home,'access.sqlite'),path)
+  assert.throws(()=>preferences(home),/folder/)
+})
+test('preparing a callback sends a signed working copy without switching the Mac or acknowledging new notes',async t=>{
+  const {d}=diskAlbum(t)
+  const creds={appId:'demo',appSecret:'secret'}
+  const digest=policyDigest(d.standbyPolicy('demo'))
+  let count=0
+  const mock=(waiting=0):typeof fetch=>async(u,o)=>{
+    if(String(u).endsWith('/inspect'))return Response.json({callback:false,revoked:false,memory:{waiting,ready:false}})
+    assert.ok(String(u).endsWith('/continuity'))
+    const body=String(o?.body)
+    assert.ok(authenticate(creds.appSecret,continuity(digest,body),new Headers(o?.headers).get('Authorization')!.slice(7)))
+    assert.equal(JSON.parse(body).ack,0)
+    assert.match(body,/蓝风铃/)
+    assert.doesNotMatch(body,/证据只备份/)
+    count++
+    return Response.json({ready:true,changes:[]})
+  }
+  await prime(creds,d,mock())
+  assert.equal(d.relayed(),false)
+  await assert.rejects(prime(creds,d,mock(1)),/standby-status/)
+  assert.equal(count,1)
+})

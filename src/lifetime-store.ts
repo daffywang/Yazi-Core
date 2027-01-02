@@ -1,3 +1,4 @@
+import {albumRows,isCompact,stored} from './album-cache.ts'
 import { createHash } from 'node:crypto'
 import { join,extname } from 'node:path'
 import { homedir } from 'node:os'
@@ -144,8 +145,9 @@ export function installBook(db:DatabaseSync,app:string,book:Book,replace=false){
     const o=owner(db,app)
     if(!o)throw Error('life-link')
     if(db.prepare('SELECT 1 FROM book_escrow WHERE dm=?').get(o.dm))throw Error('life-link')
-    const existing=db.prepare('SELECT digest FROM private_book WHERE dm=?').get(o.dm)
+    const existing=db.prepare('SELECT digest,data FROM private_book WHERE dm=?').get(o.dm)
     const key=digest(book)
+    if(existing&&existing.digest!==key&&isCompact(String(existing.data)))throw Error('tiered')
     if(existing&&existing.digest!==key&&!replace)throw Error('life-replace')
     if(!existing||existing.digest!==key)
       db.prepare('INSERT OR REPLACE INTO private_book VALUES(?,?,?,?,?,?,?)')
@@ -162,7 +164,11 @@ export function personalBook(db:DatabaseSync,id:number,sender:string){
     JOIN grants g ON g.id=l.room AND g.kind='group' AND g.app=d.app
     JOIN friends f ON f.grant_id=l.dm AND f.member=l.sender
     WHERE p.dm=? AND p.sender=? AND l.ticket IS NULL AND l.role='蛤蟆子' AND f.paused=0`).get(id,sender)
-  if(r)return {key:r.digest+'-'+r.updated,rows:JSON.parse(String(r.data)) as Life[]}
+  if(r){
+    const rows=albumRows(db,String(r.data),String(r.digest))
+    const total=stored(String(r.data),String(r.digest))?.total
+    return {key:r.digest+'-'+r.updated,rows,...(total&&total>rows.length?{offlineTotal:total}:{})}
+  }
 }
 export function operatorBook(db:DatabaseSync,app:string,remove=false){
   const o=owner(db,app)

@@ -136,6 +136,10 @@ export class Friend{
     if(!book)return
     const last=this.db.prepare('SELECT * FROM book_focus WHERE dm=?').get(id) as {key:string,id:string,at:number}|undefined
     const focus=last&&last.key===book.key&&now>=last.at&&now-last.at<120000?last.id:undefined
+    if(book.offlineTotal&&/旧相册|人生相册|历史记忆/.test(text)){
+      const valid=()=>personalBook(this.db,id,sender)?.key===book.key
+      return {kind:'recall',valid,run:()=>'云端相册有 '+book.offlineTotal+' 条，现在只能翻到本机常驻的 '+book.rows.length+' 条。联网加载完成后可以再问我。'}
+    }
     const match=recallLife(book.rows,text,focus)
     if(!match)return
     const valid=()=>personalBook(this.db,id,sender)?.key===book.key

@@ -1,3 +1,5 @@
+import {loadBook} from './lifetime-store.ts'
+import {preferences} from './album-preferences.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -20,6 +22,9 @@ function useKey(store:Keys,cloud:MemoryCloud,create=false){
   }
   return wire
 }
+export async function warmAlbum(cloud:MemoryCloud,keys:Keys){
+  if(cloud.cold())await cloud.hydrate(useKey(keys,cloud))
+}
 export function signStandby(store:Keys,cloud:MemoryCloud,body:string){
   const wire=useKey(store,cloud)
   if(!cloud.state()?.at||cloud.state()?.pub!==wire.pub)throw Error('pair-key')
@@ -33,6 +38,7 @@ export function cloudStatus(cloud:MemoryCloud){
   console.log('Cloudflare 加密备份 · '+status+saved+(s?.error?' · '+(problems[s.error]??'待检查'):''))
   const book=cloud.albumStatus()
   if(book)console.log('历史相册 · '+book.total+' 条 · '+(book.synced?'已纳入加密快照':'待同步')+(book.pending?' · 待本人重新关联解锁':''))
+  if(book?.resident)console.log('相册分层 · 完整 '+book.total+' 条 · 本机常驻 '+book.resident+' 条 · 常驻编号 ~/Yazi/keep.txt')
   const {row,pending,current}=cloud.auditStatus()
   if(s?.enabled){
     const message=pending?'本机有待同步内容或同步异常':!row||row.rev!==s.rev?'本版本待核验':
@@ -85,6 +91,22 @@ async function offline(command:string,cloud:MemoryCloud,keys:Keys,running:boolea
 export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,running:boolean,path?:string){
   try{
     if(fileAction(command))return await offline(command,cloud,keys,running,path)
+    if(command==='--cloud-album'||command==='--cloud-local'){
+      if(running)throw Error('locked')
+      const wire=useKey(keys,cloud)
+      if(command==='--cloud-local'){
+        console.log('已恢复完整本地相册 · '+await cloud.fullLocal(wire)+' 条，云端快照保留。')
+        return
+      }
+      let incoming
+      if(path){
+        try{incoming=loadBook(path)}catch{throw Error('album-input')}
+      }
+      const info=await cloud.arrange(wire,preferences(),incoming)
+      console.log('D1、R2 均通过解密和隔离恢复 · 版本 '+info.rev+' · 云端完整 '+info.total+' 条 · 本机常驻 '+info.resident+' 条')
+      console.log('~/Yazi/keep.txt 只含编号。下载的明文原件、旧网页和个人备份未删除。')
+      return
+    }
     if(command==='--cloud-off'){
       cloud.disable()
       console.log('已停止后续同步，原有云端密文和本机记忆保留。')
@@ -153,15 +175,16 @@ export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,ru
 }
 export function scheduleCloud(cloud:MemoryCloud,keys:Keys){
   let job:Promise<void>|undefined,active=true
+  let retry=0
   const check=()=>{
     const s=cloud.state()
-    if(!active||job||!s?.enabled||Date.now()-s.checked<(s.error?120000:60000)) return
+    if(!active||job||!s?.enabled||Date.now()<retry||(!cloud.cold()&&Date.now()-s.checked<(s.error?120000:60000))) return
     job=Promise.resolve().then(async()=>{
       const wire=useKey(keys,cloud)
       await cloud.sync(wire,'auto')
       if(active&&cloud.state()?.enabled&&!cloud.auditStatus().pending)await cloud.audit(wire)
     })
-      .catch(e=>{console.warn('云备份 · '+problems[problem(e)])})
+      .catch(e=>{retry=Date.now()+30000;console.warn('云备份 · '+problems[problem(e)])})
       .finally(()=>{job=undefined})
   }
   const timer=setInterval(check,20000)

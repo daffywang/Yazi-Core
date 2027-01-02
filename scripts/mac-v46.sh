@@ -9,13 +9,16 @@ case "${1:---check}" in
   --upgrade)
     status="$(qq --status)"
     if ! grep -q '后台已加载' <<<"$status"; then
-      echo '后台未运行，保持原状态。需要启动时请用 bash scripts/mac-qq.sh --online。'
+      echo '后台未运行。要恢复直连并设置云端接管，请用 bash scripts/mac-always.sh。'
       exit 1
     fi
     qq --stop
     qq --online
     ;;
-  --handoff) exec bash scripts/mac-v41.sh --current ;;
+  --handoff)
+    echo '跳过文件导入，核对云端接管。'
+    exec bash scripts/mac-always.sh
+    ;;
   --test-offline) exec bash scripts/mac-v41.sh --test-offline ;;
   *) echo '用法：bash scripts/mac-v46.sh [--check|--upgrade|--handoff|--test-offline]'; exit 2 ;;
 esac

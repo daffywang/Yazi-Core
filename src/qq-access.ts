@@ -368,6 +368,7 @@ export class Directory {
     if(this.relayed())this.db.prepare('INSERT OR REPLACE INTO standby_state VALUES(?,?,?)').run(this.app,Date.now(),Number(failed))
   }
   workingCopy(changes:Delta[]=[]){
+    if(this.cloud.cold())throw Error('cloud-album')
     const grant=this.policy()
     if(!grant)throw Error('standby-identity')
     applyChanges(this.db,grant,this.voice,changes)

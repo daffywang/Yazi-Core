@@ -113,8 +113,8 @@ test('4.6 upgrade verifies both backups without installing any files or switchin
   const {root,env}=fixture(t)
   const script=join(root,'scripts','mac-v46.sh')
   writeFileSync(script,readFileSync(new URL('../scripts/mac-v46.sh',import.meta.url)))
-  writeFileSync(join(root,'scripts','mac-v41.sh'),readFileSync(new URL('../scripts/mac-v41.sh',import.meta.url),'utf8')
-    .replace('! -t 0','1 == 0').replaceAll(' </dev/tty',''))
+  writeFileSync(join(root,'scripts','mac-always.sh'),readFileSync(new URL('../scripts/mac-always.sh',import.meta.url),'utf8')
+    .replace('! -t 0','1 == 0').replace('/usr/bin/open','echo'))
   writeFileSync(join(root,'scripts','mac-qq.sh'),`
     echo "$1" >>"$HOME/calls"
     case "$1" in
@@ -133,6 +133,42 @@ test('4.6 upgrade verifies both backups without installing any files or switchin
     assert.doesNotMatch(log,/life-install|handoff-on|circle-on/)
     if(command==='--check')assert.doesNotMatch(log,/--stop|--online|--cloud-sync/)
     if(command==='--upgrade')assert.match(log,/--stop\n--online\n--status\n--cloud-verify\n--cloud-drill\n--standby-status/)
-    if(command==='--handoff')assert.match(run.stdout,/跳过文件导入/)
+    if(command==='--handoff'){
+      assert.match(run.stdout,/跳过文件导入/)
+      assert.doesNotMatch(log,/--stop/)
+    }
+  }
+})
+
+test('always-on setup waits for verified Cloudflare takeover and restores the relay on import failure',t=>{
+  const {root,env}=fixture(t)
+  const path=join(root,'scripts','mac-always.sh')
+  writeFileSync(path,readFileSync(new URL('../scripts/mac-always.sh',import.meta.url),'utf8')
+    .replace('! -t 0','1 == 0').replace('/usr/bin/open','echo'))
+  const album=join(root,'example file.jsonl')
+  writeFileSync(album,'stub')
+  writeFileSync(join(root,'scripts','mac-qq.sh'),`
+    echo "$1" >> "$HOME/calls"
+    case "$1" in
+      --status) if [[ "$MODE" != 'down' ]]; then echo '后台已加载 · QQ 本机直连'; fi ;;
+      --standby-status)
+        if [[ -e "$HOME/primed" ]]; then echo '跨渠道记忆 · 可用 · 待写回 0 条'; fi
+        if [[ -e "$HOME/primed" && "$MODE" != 'unverified' ]]; then echo '自动接管 · 已收到平台回调验证请求'; fi ;;
+      --handoff-prime) touch "$HOME/primed" ;;
+      --cloud-album) [[ "$MODE" != 'failure' && -f "$2" ]] ;;
+      --handoff-on|--online|--stop|--handoff-prepare) exit 0 ;;
+      *) exit 3 ;;
+    esac
+  `)
+  for(const MODE of ['unverified','interrupted','failure','success','down']){
+    rmSync(join(root,'primed'),{force:true})
+    writeFileSync(join(root,'calls'),'')
+    const output=spawnSync('/bin/bash',[path,album],{env:{...env,MODE},encoding:'utf8',
+      input:MODE==='interrupted'?'':MODE==='down'?'1\n\n':'\n'})
+    const trace=readFileSync(join(root,'calls'),'utf8')
+    assert.equal(output.status===0,MODE==='success'||MODE==='down',trace+output.stderr+output.stdout)
+    if(MODE==='down')assert.match(trace,/--online\n--handoff-prepare/)
+    if(MODE==='unverified'||MODE==='interrupted')assert.doesNotMatch(trace,/--stop|--cloud-album|--handoff-on/)
+    else assert.match(trace,/--handoff-prime\n--standby-status\n--stop\n--cloud-album\n--handoff-on/)
   }
 })

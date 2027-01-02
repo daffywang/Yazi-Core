@@ -1,9 +1,9 @@
-import { exchange, mirror } from './relay-memory.ts'
+import { exchange, mirror, prime } from './relay-memory.ts'
 import { chooseBook } from './lifetime-store.ts'
 import { lifeStats } from './lifetime.ts'
 import {policyDigest} from './relay-auth.ts'
 import {openRelay,standbyURL,policyChanged,retireRelay,diagnose,inspectRelay} from './qq-relay.ts'
-import { signStandby,cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
+import { warmAlbum,signStandby,cloudCommand,cloudStatus,scheduleCloud,fileAction } from './cloud-mac.ts'
 import { problems } from './cloud-memory.ts'
 import { timingLine } from './reply-timing.ts'
 import { execFileSync, spawn } from 'node:child_process'
@@ -26,7 +26,7 @@ import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readState, report, states, storage } from './mac-agent.ts'
 
 import {macAction} from './mac-actions.ts'
-const release='鸭仔 v4.6.0'
+const release='鸭仔 v4.6.1'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -278,6 +278,13 @@ async function main(){
     console.log('已停用旧接管配置并清空云端值班记忆和短期对话。')
   }
   try{
+    const memoryKeys=new Entry(label,'memory-v2-'+creds.appId)
+    if(['--friend-web','--life-web','--handoff-prime','--handoff-on'].includes(command)){
+      try{await warmAlbum(access.cloud,memoryKeys)}catch{
+        if(command.startsWith('--handoff-'))throw Error('cloud:cloud-album')
+        console.log('完整相册暂时无法读取，当前使用本机常驻记忆。')
+      }
+    }
     if(command==='--life-install'||command==='--life-replace'){
       const book=chooseBook(process.argv[3])
       const state=access.installLife(book,command==='--life-replace')
@@ -350,6 +357,12 @@ async function main(){
       }else for(const line of await diagnose(creds,access))console.log(line)
       return
     }
+    if(command==='--handoff-prime'){
+      if(!process.stdin.isTTY)throw Error('standby-config')
+      await prime(creds,access)
+      console.log('已预先同步授权范围内的值班记忆，当前接收方式保持不变。')
+      return
+    }
     if(command==='--handoff-prepare'){
       if(!process.stdin.isTTY)throw Error('standby-config')
       const {provision}=await import('./handoff-setup.ts')
@@ -407,7 +420,6 @@ async function main(){
         '启用后，文字问答可使用 Workers AI。切回 Mac 前先停用回调并移除备用服务密钥。')
       return
     }
-    const memoryKeys=new Entry(label,'memory-v2-'+creds.appId)
     if(worker){
       const stop=scheduleCloud(access.cloud,memoryKeys)
       try{return await run(creds,access)}finally{await stop()}
@@ -568,7 +580,9 @@ async function main(){
       console.log('跨渠道记忆 · '+(!sync?'未开启或等待连接':sync.failed?'同步异常，正在重试':Date.now()-Number(sync.at)>180000?'超过三分钟没有同步，请检查连接':'最近同步成功')+(sync?' · '+new Date(Number(sync.at)).toLocaleString():''))
     }
     const archive=access.life()
-    if(archive){
+    if(archive&&access.cloud.albumStatus()?.resident){
+      console.log('私有相册 · '+access.cloud.albumStatus()!.total+' 条 · 联网加载到进程内存，离线启动只读常驻记录')
+    }else if(archive){
       const s=lifeStats(archive.rows)
       console.log('私有相册 · '+s.total+' 条 · '+s.scenes+' 段经历与故事 · 完整相册仅本人私聊和本机网页可读，单条经历可授权群聊回忆')
     }else console.log('私有相册 · 未启用或已暂停。')
@@ -592,6 +606,7 @@ async function main(){
 }
 
 const errors:Record<string,string>={
+  tiered:problems.tiered,
   'life-file':'下载目录未找到档案。请在 --life-install 后给出 ZIP、JSONL 或鸭仔离线网页的完整路径。',
   'mac-confirm':'控制令牌无效或已过期，请在本人私聊生成新令牌并在 Mac 终端输入。',
   'life-link':'请先核对蛤蟆子的群身份，完成本人私聊关联。未导入历史记忆。',

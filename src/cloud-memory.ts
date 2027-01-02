@@ -1,4 +1,6 @@
-import { archiveBook,restoreBook, type ArchivedBook } from './book-backup.ts'
+import {albumReady,albumRows,holdAlbum,releaseAlbum,resident,shelf,stored,type Shelf} from './album-cache.ts'
+import {digest,owner,type Book} from './lifetime-store.ts'
+import { archiveBook,restoreBook,validateBook, type ArchivedBook } from './book-backup.ts'
 import { BackupProgress } from './backup-progress.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { client,sha,type Head } from './cloud-wire.ts'
@@ -18,6 +20,13 @@ type RecordSet=Omit<Scope,'id'>&{
 type Snapshot={format:2|3,app:string,rooms:RecordSet[],album?:ArchivedBook}
 type Wire=ReturnType<typeof client>
 export const problems:Record<string,string>={
+  'cloud-album':'尚未取得完整历史相册，已阻止上传精简副本。请检查网络、版本和钥匙串',
+  tiered:'相册使用云端分层。需要完整本地模式时，请先停后台并执行 --cloud-local',
+  selection:'常驻编号不匹配、为空或涵盖全部记录，请检查 ~/Yazi/keep.txt',
+  'album-input':'文件无法读取或未通过私有相册校验，请核对下载的 JSONL 路径和内容',
+  'album-link':'请先关联蛤蟆子的主私聊，并确认原相册已解锁',
+  'album-diff':'新版缺少原有记录或同编号内容不同。已停止合并，请保留两份档案',
+  folder:'请检查 ~/Yazi 目录和 keep.txt 是否为本人的普通目录和文件，不能使用符号链接',
   file:'无法读取或创建恢复文件，请检查路径、权限和文件大小。导出不会覆盖同名文件',
   occupied:'仅允许恢复到已完成相同配对、没有记忆和角色且未启用同步的新资料库。现有资料未修改',
   pending:'等待登记设备公钥',clock:'请检查系统时间及设备签名',conflict:'版本冲突，已保留双方数据，请检查主设备',
@@ -61,9 +70,131 @@ export class MemoryCloud{
   }
   state(){return this.db.prepare('SELECT * FROM cloud_state WHERE app=?').get(this.app) as State|undefined}
   albumStatus(){
-    const album=archiveBook(this.db,this.app),st=this.state()
-    if(album)return {total:album.rows.length,pending:!!this.db.prepare('SELECT 1 FROM book_escrow b JOIN grants g ON b.dm=g.id WHERE g.app=?').get(this.app),
+    const st=this.state(),active=this.tier()
+    const total=active?.entry.total??archiveBook(this.db,this.app)?.rows.length
+    if(total)return {total,resident:active?.entry.rows.length,pending:!!this.db.prepare('SELECT 1 FROM book_escrow b JOIN grants g ON b.dm=g.id WHERE g.app=?').get(this.app),
       synced:!!st?.at&&st.generation===this.generation()&&!st.error}
+  }
+  private tier(){
+    const current=shelf(this.db,this.app)
+    if(!current)return
+    const entry=stored(current.data,current.digest)
+    if(entry)return {current,entry}
+  }
+  cold(){
+    const active=this.tier()
+    return !!active&&!albumReady(this.db,active.current.digest)
+  }
+  // Resolve only the authorized, immutable album into process memory. Never
+  // install a remote grant or replace fresher local conversation state.
+  async hydrate(wire:Wire){
+    const tier=this.tier()
+    if(!tier||albumReady(this.db,tier.current.digest))return
+    const st=this.state(),{current,entry}=tier
+    if(!st||st.pub!==wire.pub)throw Error('keychain')
+    if(!st.enabled||!st.at)throw Error('disabled')
+    const head:Head=await wire.request('/head')
+    if(!head.digest||head.rev<st.rev)throw Error('conflict')
+    let failure:unknown=Error('cloud-album')
+    for(const origin of ['pull','recover'] as const){
+      try{
+        const data=await wire.download(origin,head)
+        if(head.rev===st.rev&&sha(data)!==st.local)throw Error('integrity')
+        const snap=JSON.parse(data) as Snapshot,b=snap.album
+        if(snap.app!==this.app||snap.format!==3||!b||b.digest!==current.digest||b.updated!==current.updated||
+          b.dm!==current.dm||b.room!==current.room||b.member!==current.member||b.sender!==current.sender)
+          throw Error('conflict')
+        validateBook(b)
+        const members=new Set(entry.rows.map(x=>x.id))
+        if(b.rows.length!==entry.total||JSON.stringify(b.rows.filter(x=>members.has(x.id)))!==JSON.stringify(entry.rows))
+          throw Error('integrity')
+        this.checkEdition(current)
+        if(this.state()?.pub!==st.pub||!this.state()?.enabled)throw Error('changed')
+        holdAlbum(this.db,b.digest,b.rows)
+        return
+      }catch(e){failure=e}
+    }
+    throw failure
+  }
+  private checkEdition(before:Shelf){
+    const active=shelf(this.db,this.app)
+    if(!active||active.id!==before.id||active.digest!==before.digest||active.updated!==before.updated||
+      active.data!==before.data||active.sender!==before.sender||active.member!==before.member||
+      active.dm!==before.dm||active.room!==before.room)throw Error('changed')
+  }
+  // Keep the cloud generation in sync only for a representation-only
+  // change. A concurrent edit must still result in another full upload.
+  private layout(before:Shelf,data:string){
+    const db=this.db
+    this.checkEdition(before)
+    const generation=this.generation()
+    db.prepare('UPDATE private_book SET data=? WHERE dm=?').run(data,before.id)
+    db.prepare('UPDATE cloud_state SET generation=? WHERE app=? AND generation=?')
+      .run(this.generation(),this.app,generation)
+  }
+  async fullLocal(wire:Wire){
+    const active=this.tier()
+    if(!active)throw Error('cloud-album')
+    await this.hydrate(wire)
+    const {current}=active
+    const all=albumRows(this.db,current.data,current.digest,true)
+    this.transaction(()=>this.layout(current,JSON.stringify(all)))
+    releaseAlbum(this.db,current.digest)
+    return all.length
+  }
+  async arrange(wire:Wire,keep:Set<string>,incoming?:Book){
+    const db=this.db,st=this.state()
+    if(!st?.enabled||!st.at)throw Error('disabled')
+    if(st.pub!==wire.pub)throw Error('keychain')
+    const before=shelf(db,this.app)
+    if(!before||owner(db,this.app)?.dm!==before.id)throw Error('album-link')
+    await this.hydrate(wire)
+    const old=albumRows(db,before.data,before.digest,true)
+    const rows=incoming?.rows??old
+    const byId=new Map(rows.map(r=>[r.id,r]))
+    // A retelling may add wording to an older, plain book. Never drop
+    // records, change facts or overwrite an existing custom rendering.
+    for(const prior of old){
+      const next=byId.get(prior.id)
+      if(!next)throw Error('album-diff')
+      const comparable={...next}
+      if(!prior.spoken)delete comparable.spoken
+      if(!prior.cues)delete comparable.cues
+      if(JSON.stringify(prior)!==JSON.stringify(comparable))throw Error('album-diff')
+    }
+    const key=incoming?digest(incoming):before.digest
+    const all=JSON.stringify(rows)
+    const small=resident(all,key,keep)
+    if(key!==before.digest){
+      // Establish a recoverable base before writing a new edition. Preserve
+      // per-scene grants on unchanged IDs; added rows start private.
+      await this.sync(wire,'push')
+      await this.verify(wire)
+      this.transaction(()=>{
+        this.checkEdition(before)
+        if(owner(db,this.app)?.dm!==before.id||this.auditStatus().pending)throw Error('changed')
+        db.prepare('UPDATE private_book SET data=?,digest=?,updated=? WHERE dm=?')
+          .run(all,key,Date.now(),before.id)
+        db.prepare('DELETE FROM book_focus WHERE dm=?').run(before.id)
+      })
+      releaseAlbum(db,before.digest)
+    }
+    const active=shelf(db,this.app)
+    if(!active||active.digest!==key)throw Error('changed')
+    await this.sync(wire,'push')
+    const audit=await this.audit(wire,Date.now(),true)
+    const {rev,d1,r2}=await this.drill(wire)
+    if(!audit||rev!==audit.rev||!d1.ok||!r2.ok||d1.life!==rows.length||r2.life!==rows.length)
+      throw Error('integrity')
+    this.transaction(()=>{
+      const live=this.state()
+      if(live?.rev!==rev||!live.enabled||!this.auditStatus().current||
+        owner(db,this.app)?.dm!==before.id||sha(JSON.stringify(this.snapshot()))!==live.local)
+        throw Error('changed')
+      this.layout(active,small)
+    })
+    holdAlbum(db,key,rows)
+    return {total:rows.length,resident:keep.size,rev}
   }
   auditStatus(){
     const st=this.state()
@@ -202,6 +333,7 @@ export class MemoryCloud{
   async verify(wire:Wire){
     const st=this.state()
     if(!st||st.pub!==wire.pub) throw Error('keychain')
+    if(this.cold())await this.hydrate(wire)
     const head:Head=await wire.request('/head')
     if(!head.digest) throw Error('missing')
     if(head.rev!==st.rev) throw Error('conflict')
@@ -235,6 +367,7 @@ export class MemoryCloud{
   }
   async exportFile(wire:Wire){
     if(this.state()?.pub!==wire.pub)throw Error('keychain')
+    if(this.cold())await this.hydrate(wire)
     const snap=this.transaction(()=>this.snapshot())
     if(!snap.rooms.length)throw Error('scope')
     const payload=await wire.sealFile(JSON.stringify({format:'yazi-recovery-1',created:Date.now(),snapshot:snap}))
@@ -266,6 +399,7 @@ export class MemoryCloud{
     return {rev:head.rev,d1,r2}
   }
   async erase(wire:Wire){
+    if(this.tier())throw Error('tiered')
     const st=this.state()
     if(!st||st.pub!==wire.pub) throw Error('keychain')
     const head=await wire.request('/head')
@@ -280,9 +414,11 @@ export class MemoryCloud{
     const st=this.state()
     if(!st||(!st.enabled&&(mode==='push'||mode==='auto'))) throw Error('disabled')
     if(st.pub!==wire.pub) throw Error('keychain')
-    if(mode==='auto'&&Date.now()-st.checked<(st.error?120000:60000)) return
+    if((mode==='pull'||mode==='recover')&&this.tier())throw Error('tiered')
+    if(mode==='auto'&&!this.cold()&&Date.now()-st.checked<(st.error?120000:60000)) return
     this.busy=true
     try{
+      if(this.cold())await this.hydrate(wire)
       if(mode==='auto'&&st.at&&st.generation===this.generation()&&this.graphReady()&&!st.error){
         this.db.prepare('UPDATE cloud_state SET checked=? WHERE app=?').run(Date.now(),this.app)
         return

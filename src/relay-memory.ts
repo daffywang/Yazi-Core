@@ -1,8 +1,23 @@
 import type { Delta } from './continuity.ts'
 import type { Directory } from './qq-access.ts'
 import { proof,continuity,policyDigest } from './relay-auth.ts'
-import { standbyURL } from './qq-relay.ts'
+import { inspectRelay,standbyURL } from './qq-relay.ts'
 type Credentials={appId:string,appSecret:string}
+
+// Prime the already enrolled, authenticated Worker before stopping the
+// direct transport. Never acknowledge queued changes during this preflight.
+export async function prime(creds:Credentials,access:Directory,request=fetch){
+  const digest=policyDigest(access.standbyPolicy(creds.appId))
+  const status=await inspectRelay(creds,access,request)
+  if(status.revoked||!status.memory||status.connected||status.memory.waiting!==0||
+    access.relayed()||digest!==policyDigest(access.standbyPolicy(creds.appId)))throw Error('standby-status')
+  const body=JSON.stringify({snapshot:access.workingCopy(),ack:0})
+  if(Buffer.byteLength(body)>8*1024*1024)throw Error('standby-data')
+  const response=await request(standbyURL+'/continuity',{method:'POST',body,redirect:'error',
+    signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json',
+      Authorization:'Bearer '+proof(creds.appSecret,continuity(digest,body))}})
+  if(!response.ok||!(await response.json()).ready)throw Error('standby-status')
+}
 
 // Commit incoming events before acknowledging. A dropped HTTP response can
 // replay the same batch without adding another local note.
