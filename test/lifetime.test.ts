@@ -37,7 +37,7 @@ test('v4 first person is grounded, story follow-up stays in its incident and too
   const a=recallLife(book.rows,'还记得植物园吗？')!
   assert.match(a.text,/我去了植物园/)
   const b=recallLife(book.rows,'那后来呢？',a.id)!
-  assert.match(b.text,/故事里.*蝴蝶/)
+  assert.equal(b.text,'我跟着蝴蝶学跳舞。')
   assert.doesNotMatch(recallLife(book.rows,'然后呢？',b.id)!.text,/植物园/)
   assert.equal(recallLife(book.rows,'搜索植物园的新闻'),undefined)
   assert.equal(recallLife(book.rows,'还记得月球上的事吗？'),undefined)
@@ -90,4 +90,24 @@ test('v4 optional personal phrasing stays distinct from evidence and can never s
   assert.equal(b.rows[0].event,'鸭仔在郊外散步。')
   assert.doesNotMatch(recallLife(b.rows,'她当时怎么说的？',reply!.id)!.text,/散步啦/)
   assert.throws(()=>parseBook(line('A1',{spoken:'<script>'})))
+})
+
+test('shared moments come from linked visible scenes, speak to the listener and never quote evidence',()=>{
+  const b=parseBook([
+    line('V1',{event:'鸭仔和师傅猫一起挂灯。',spoken:'故事里，我和师傅猫把小灯挂起来了。',related_memory_ids:['V2']}),
+    line('V2',{event:'蛤蟆子到家了。',spoken:'你就到家啦。',related_memory_ids:['V1','V3']}),
+    line('V3',{event:'鸭仔、蛤蟆子、师傅猫一起赏月。',memory_type:'CANON_STORY',participants:['鸭仔','蛤蟆子','师傅猫'],
+      keywords:['中秋节'],spoken:'这个故事里，我们仨一起赏月。',related_memory_ids:['V2']}),
+    line('V4',{location:'别处',event:'鸭仔去了别处。'})
+  ].join('\n'))
+  const q='你记得我们中秋节做什么了吗？'
+  const hit=recallLife(b.rows,q,'','蛤蟆子')!
+  assert.equal(hit.text,'记得呀！我和师傅猫把小灯挂起来了。你就到家啦。我们仨一起赏月。')
+  assert.equal(recallLife(b.rows,'当时还有谁？',hit.id,'蛤蟆子')!.text,'你、我，还有师傅猫。咱们仨呀！')
+  assert.doesNotMatch(recallLife(b.rows,'那后来呢？',hit.id)!.text,/别处/)
+  assert.equal(recallLife([b.rows[2]],q)!.text,'我们仨一起赏月。')
+  assert.match(recallLife(b.rows,'你有记忆了吗？')!.text,/有呀.*赏月/)
+  assert.equal(recallLife(b.rows,'用手机怎么查内存？'),undefined)
+  assert.equal(b.rows[2].type,'CANON_STORY')
+  assert.equal(b.rows[2].evidence,'示例')
 })

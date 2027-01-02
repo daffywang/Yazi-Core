@@ -204,3 +204,21 @@ test('online boots a stopped launch agent, replaces a legacy heartbeat and leave
     assert.equal(readFileSync(join(root,'calls'),'utf8'),MODE==='down'?'bootstrap\n':MODE==='legacy'?'kickstart\n':'')
   }
 })
+
+test('memory upgrade checks the source before stopping and requires an active worker to confirm success',t=>{
+  const {root,env}=fixture(t)
+  const script=join(root,'scripts','mac-memories.sh')
+  writeFileSync(script,readFileSync(new URL('../scripts/mac-memories.sh',import.meta.url)))
+  writeFileSync(join(root,'scripts','mac-qq.sh'),`
+    echo "$1" >>"$HOME/calls"
+    if [[ "$1" == "$FAIL" ]]; then exit 1; fi
+  `)
+  const commands=['--check-album','--stop','--cloud-memories','--online','--confirm-memories']
+  for(const FAIL of [...commands,'']){
+    writeFileSync(join(root,'calls'),'')
+    const run=spawnSync('/bin/bash',[script],{env:{...env,FAIL},encoding:'utf8'})
+    const log=readFileSync(join(root,'calls'),'utf8').trim().split('\n')
+    assert.deepEqual(log,FAIL?commands.slice(0,FAIL==='--cloud-memories'?4:commands.indexOf(FAIL)+1):commands)
+    assert.equal(run.status===0,FAIL==='')
+  }
+})

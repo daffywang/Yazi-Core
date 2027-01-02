@@ -26,6 +26,7 @@ export const problems:Record<string,string>={
   'album-input':'文件无法读取或未通过私有相册校验，请核对下载的 JSONL 路径和内容',
   'album-link':'请先关联蛤蟆子的主私聊，并确认原相册已解锁',
   'album-diff':'新版缺少原有记录或同编号内容不同。已停止合并，请保留两份档案',
+  desk:'相册已核验，但未能写入本机常驻文档。请检查 ~/Yazi 目录和同名文件。',
   folder:'请检查 ~/Yazi 目录和 keep.txt 是否为本人的普通目录和文件，不能使用符号链接',
   file:'无法读取或创建恢复文件，请检查路径、权限和文件大小。导出不会覆盖同名文件',
   occupied:'仅允许恢复到已完成相同配对、没有记忆和角色且未启用同步的新资料库。现有资料未修改',
@@ -69,6 +70,11 @@ export class MemoryCloud{
     }
   }
   state(){return this.db.prepare('SELECT * FROM cloud_state WHERE app=?').get(this.app) as State|undefined}
+  unlockedAlbum(){
+    const current=shelf(this.db,this.app)
+    if(!current||owner(this.db,this.app)?.dm!==current.id)throw Error('album-link')
+    return albumRows(this.db,current.data,current.digest,true)
+  }
   albumStatus(){
     const st=this.state(),active=this.tier()
     const total=active?.entry.total??archiveBook(this.db,this.app)?.rows.length

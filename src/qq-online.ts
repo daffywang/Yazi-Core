@@ -1,3 +1,4 @@
+import { complete, publishedAlbum, size } from './personal-album.ts'
 import { chooseBook } from './lifetime-store.ts'
 import { lifeStats } from './lifetime.ts'
 import { warmAlbum,cloudCommand,cloudStatus,scheduleCloud } from './cloud-mac.ts'
@@ -23,7 +24,7 @@ import { Directory, deliveryLabels, type Kind } from './qq-access.ts'
 import { credentials, install, label, loaded, prepare, readHealth, needsRestart, restart, report, states, storage } from './mac-agent.ts'
 
 import {macAction} from './mac-actions.ts'
-const release='鸭仔 v4.6.2'
+const release='鸭仔 v4.6.3'
 const command=process.argv[2]
 const worker=command==='--worker'
 const root=join(import.meta.dirname,'..')
@@ -71,7 +72,9 @@ export async function serve(bot:QQBot,access:Directory,update:typeof report,mode
   let since=Date.now(),ended=false,available:boolean|undefined,lastOpen=0
   const tick=()=>{if(state==='online') void hub.check().catch(()=>{})}
   function publish(){
-    update(state,{modelReady:available,album:access.cloud.cold()?'resident':'full'})
+    const cold=access.cloud.cold()
+    update(state,{modelReady:available,album:cold?'resident':'full',
+      albumChecked:state==='online'&&!cold&&complete(access.life()?.rows??[])})
   }
   function set(next:typeof state){
     if(state!==next)since=Date.now()
@@ -243,10 +246,37 @@ async function main(){
         console.log('完整相册暂时无法读取，当前使用本机常驻记忆。')
       }
     }
+    if(command==='--check-album'||command==='--cloud-memories'){
+      const existing=access.life()
+      if(!existing)throw Error('life-none')
+      const state=access.cloud.state()
+      if(!state?.enabled||!state.at)throw Error('cloud:disabled')
+      // On a repeat run the complete matching installation can be reused.
+      if(existing.offlineTotal===size)await warmAlbum(access.cloud,memoryKeys)
+      const installed=complete(access.life()?.rows??[])
+      const book=installed?undefined:publishedAlbum()
+      if(command==='--check-album'){
+        console.log('已核对 '+size+' 条原始记录、编号和口吻 · '+(installed?'当前已安装此版本':'准备合并')+'。')
+        return
+      }
+      return await cloudCommand(command,access.cloud,memoryKeys,running,undefined,book)
+    }
+    if(command==='--confirm-memories'){
+      if(!running)throw Error('stopped')
+      for(let i=0;i<=45;i++){
+        const live=readHealth()
+        if(live.state==='online'&&live.direct&&live.album==='full'&&live.albumChecked){
+          console.log('QQ 本机直连 · 已逐条核对并加载 '+size+'/'+size+' 条长期记忆。')
+          return
+        }
+        if(i<45)await sleep(1000)
+      }
+      throw Error('album-pending')
+    }
     if(command==='--life-install'||command==='--life-replace'){
       const book=chooseBook(process.argv[3])
       const state=access.installLife(book,command==='--life-replace')
-      console.log(state==='unchanged'?'相同档案已安装，未重复写入。':'本机私有档案已安装。',book.rows.length+' 条 · '+lifeStats(book.rows).scenes+' 段经历与故事 · 不发到群里。')
+      console.log(state==='unchanged'?'相同档案已安装，未重复写入。':'本机私有档案已安装。',book.rows.length+' 条 · '+lifeStats(book.rows).scenes+' 段回忆 · 不发到群里。')
       return
     }
     if(command==='--life-remove'){
@@ -470,6 +500,8 @@ async function main(){
       for(const line of access.modelSummary(g.id)) console.log('  近 24 小时 · '+line)
     }
     cloudStatus(access.cloud)
+    if((running||setup)&&current.direct&&current.state==='online'&&current.albumChecked)
+      console.log('QQ 本机直连 · 已逐条核对并加载 '+size+'/'+size+' 条长期记忆。')
     const device=access.macState()
     console.log(device?'Mac 控制 · 仅本人私聊 #'+device.dm+' · 有效至 '+new Date(device.until).toLocaleString():'Mac 控制 · 关闭')
     if(access.circle())console.log('同一只鸭仔 · 已开启跨入口认人 · 按本人账号关联私聊、群聊和网页')
@@ -480,7 +512,7 @@ async function main(){
         loadedBook==='resident'?'QQ 后台当前使用本机常驻记忆':'尚未确认后台加载状态'))
     }else if(archive){
       const s=lifeStats(archive.rows)
-      console.log('私有相册 · '+s.total+' 条 · '+s.scenes+' 段经历与故事 · 完整相册仅本人私聊和本机网页可读，单条经历可授权群聊回忆')
+      console.log('私有相册 · '+s.total+' 条 · '+s.scenes+' 段回忆 · 完整相册仅本人私聊和本机网页可读，单条经历可授权群聊回忆')
     }else console.log('私有相册 · 未启用或已暂停。')
     console.log('聊天语气 · 按已核对身份调整 · 可说「先听我说」或「照平常聊吧」')
     console.log('共同经历 · 本机按同行人查找 · 可问「我和师傅猫有哪些共同回忆？」')
@@ -502,12 +534,14 @@ async function main(){
 
 const errors:Record<string,string>={
   tiered:problems.tiered,
+  'edition-missing':'请将已核对的 Yazi-Album-79.jsonl 或新版 Yazi-4.0.html 放在下载目录或 ~/Yazi。未找到完整匹配的版本。',
+  'album-pending':'尚未确认 QQ 已加载全部记忆。后台会继续尝试，请稍后用 --confirm-memories 核对。',
+  'life-invalid':'档案格式或内容校验未通过，未写入或上传。',
   'life-file':'下载目录未找到档案。请在 --life-install 后给出 ZIP、JSONL 或鸭仔离线网页的完整路径。',
   'mac-confirm':'控制令牌无效或已过期，请在本人私聊生成新令牌并在 Mac 终端输入。',
   'life-link':'请先核对蛤蟆子的群身份，完成本人私聊关联。未导入历史记忆。',
   'life-replace':'已有不同档案，未覆盖。核对文件后可用 --life-replace 加文件路径整体替换。',
   'life-conflict':'候选档案或替代关系存在冲突。请指定单个已核对的文件。未写入。',
-  'life-invalid':'档案格式或内容校验未通过，未写入。',
   'life-empty':'没有明确确认为私有且允许导入的条目。',
   'life-none':'未找到当前可用的私有相册，请检查身份关联、自动记忆开关及导入情况。',
   'handoff-link':'需要已核对的群成员及关联私聊。请先检查 --status。',

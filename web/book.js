@@ -24,7 +24,7 @@ function toast(s){
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('on'),2200)
 }
 const lead=title=>`<div class="heading"><h1>${title}</h1></div>`
-const link=(r)=>`<button class="note" data-id="${r.id}">${head(Math.max(0,people.indexOf(r.people[0])))}<span><small>${labels[r.type]} · ${html(r.title)}</small>${html(r.event)}</span>${icon('next')}</button>`
+const link=(r)=>`<button class="note" data-id="${r.id}">${head(Math.max(0,people.indexOf(r.people[0])))}<span><small>${labels[r.type]} · ${html(r.title)}</small>${html(voiceLine(r))}</span>${icon('next')}</button>`
 function fav(r){
  return `<button class="fav ${favorites.has(r.id)?'saved':''}" data-fav="${r.id}" aria-label="收藏${html(r.title)}" aria-pressed="${favorites.has(r.id)}">${icon('heart')}</button>`
 }
@@ -50,19 +50,19 @@ function home(){
  <div class="sectionHead"><h2>我们的回忆 <small>${stats.scenes} 段</small></h2><div><button data-do="refresh" class="minor">${icon('shuffle',16)} 换一组</button><button data-page="book" class="minor">全部回忆 ${icon('next',16)}</button></div></div>
  <div class="grid" id="featured">${featured()||'<p>还没有已确认的经历。</p>'}</div>
  <div class="sectionHead"><h2>我们仨</h2><button class="minor" data-page="group">认识大家 ${icon('next',16)}</button></div>${trio()}
- <footer>鸭仔小屋 &nbsp; · &nbsp; v4.2 &nbsp; · &nbsp; ${online?'本机空间':'离线珍藏版'}</footer>`
+ <footer>鸭仔小屋 &nbsp; · &nbsp; v4.6.3 &nbsp; · &nbsp; ${online?'本机空间':'离线珍藏版'}</footer>`
 }
 function library(){
- main.innerHTML=`<section class="library">${lead('回忆相册')}<p class="sub">${stats.total} 条确认记录 · ${stats.scenes} 段经历与故事</p>
+ main.innerHTML=`<section class="library">${lead('回忆相册')}<p class="sub">${stats.total} 条确认记录 · ${stats.scenes} 段回忆</p>
  <label class="search">${icon('search')}<input type="search" id="query" aria-label="搜索相册" placeholder="搜索地点、人物或一件小事" value="${html(query)}"></label>
- <div class="filter">${['全部','亲历','定稿故事','角色设定','关系','偏好','小默契','收藏'].map(t=>`<button data-filter="${t}" class="${topic===t?'active':''}">${t==='收藏'?icon('heart',15):''}${t}</button>`).join('')}</div>
+ <div class="filter">${['全部',...Object.values(labels),'收藏'].map(t=>`<button data-filter="${t}" class="${topic===t?'active':''}">${t==='收藏'?icon('heart',15):''}${t}</button>`).join('')}</div>
  <div id="results"></div></section>`
  $('#query').oninput=e=>{query=e.target.value;show=0;results()}
  results()
 }
 function results(){
  const all=findLife(rows,query.trim(),true).filter(r=>topic==='全部'||topic===labels[r.type]||topic==='收藏'&&favorites.has(r.id))
- const list=!query.trim()&&topic==='全部'?episodes(all).concat(all.filter(r=>!isScene(r))):all
+ const list=all
  const part=list.slice(0,12+show)
  const scenes=part.filter(isScene),rest=part.filter(r=>!isScene(r))
  $('#results').innerHTML=list.length?`<div class="grid">${scenes.map(card).join('')}</div><div class="notes">${rest.map(link).join('')}</div>${list.length>part.length?`<button class="more soft" data-do="more">再看一些 · 还剩 ${list.length-part.length} 条 ${icon('next',16)}</button>`:''}`:`<div class="empty">${head(0)}<h3>${topic==='收藏'?'点一下爱心，就能把回忆放在这里。':'还没找到，换个关键词试试？'}</h3><button data-do="reset" class="soft">查看全部</button></div>`
@@ -70,7 +70,7 @@ function results(){
 function profiles(){
  const me=people[who],details=rows.filter(r=>r.people.includes(me)&&['CHARACTER_FACT','PREFERENCE','RELATIONSHIP'].includes(r.type))
  main.innerHTML=`${lead('我们仨')}${trio()}<section class="profile"><div class="portrait port${who}">${sprite(who)}<h2>${me}</h2></div>
- <div class="facts"><h2>关于${me}</h2>${details.map(r=>`<button data-id="${r.id}"><b>${html(r.title.split(' · ')[0])}</b><span>${html(r.event)}</span>${icon('next',15)}</button>`).join('')}</div></section>
+ <div class="facts"><h2>关于${me}</h2>${details.map(r=>`<button data-id="${r.id}"><b>${html(r.title.split(' · ')[0])}</b><span>${html(voiceLine(r))}</span>${icon('next',15)}</button>`).join('')}</div></section>
  <div class="sectionHead"><h2>有${me}的回忆</h2><button data-search="${me}" class="minor">查看全部 ${icon('next',16)}</button></div><div class="grid">${scenes.filter(r=>r.people.includes(me)).slice(0,3).map(card).join('')}</div>`
 }
 function popup(body){
@@ -85,16 +85,16 @@ function details(id){
  const refs=r.links.map(byId).filter(s=>s&&s!==r&&!parts.includes(s)).slice(0,4)
  popup(`${isScene(r)?landscape(r):'<div class="mini">'+head(Math.max(0,people.indexOf(r.people[0])))+'</div>'}<div class="inside">
  <div class="line"><span class="meta">${[labels[r.type],r.location,r.time].filter(Boolean).map(html).join(' · ')}</span>${fav(r)}</div>
- <h2>${html(r.title)}</h2><p>${html(r.event)}</p><div class="tags">${r.people.map(p=>`<button data-search="${html(p)}">${html(p)}</button>`).join('')}</div>
- <div class="source">来源 · ${html(r.source)}</div><button class="primary" data-talk="${r.id}">${icon('chat')} 和鸭仔聊这件事</button>
+ <h2>${html(r.title)}</h2><p>${html(voiceLine(r))}</p><div class="tags">${r.people.map(p=>`<button data-search="${html(p)}">${html(p)}</button>`).join('')}</div>
+ <details class="source"><summary>查看记录来源</summary>${html(r.source)}</details><button class="primary" data-talk="${r.id}">${icon('chat')} 和鸭仔聊这件事</button>
  ${online&&!visitor&&isScene(r)?'<button class="soft" data-share="'+r.id+'">群聊回忆权限</button>':''}
  ${parts.length?'<h3>同一事件的其他片段</h3>'+parts.map(link).join(''):''}
  ${refs.length?'<h3>还记得吗</h3>'+refs.map(link).join(''):''}</div>`)
 }
 function chats(){
  main.innerHTML=`<div class="conversation"><div class="chatTop">${head(0)}<div><b>鸭仔</b><small>${online?'本机对话 · 与本人 QQ 共享记忆':'离线对话 · 只读相册问答'}</small></div><button class="minor" title="清空本页对话" aria-label="清空本页对话" data-do="empty">${icon('trash')}</button></div>
- <div id="log" role="log" aria-live="polite"></div><div class="compose"><div class="chips">${suggestions().map(r=>`<button data-talk="${r.id}">${html(r.title)}</button>`).join('')}<button data-do="randomChat">换个故事</button></div>
- <form><textarea maxlength="500" rows="1" aria-label="和鸭仔讲话" placeholder="${online?'想说什么都可以…':'问问相册里的故事…'}"></textarea><button class="primary" title="发送" aria-label="发送">${icon('send',21)}</button></form>
+ <div id="log" role="log" aria-live="polite"></div><div class="compose"><div class="chips">${suggestions().map(r=>`<button data-talk="${r.id}">${html(r.title)}</button>`).join('')}<button data-do="randomChat">换段回忆</button></div>
+ <form><textarea maxlength="500" rows="1" aria-label="和鸭仔讲话" placeholder="${online?'想说什么都可以…':'还记得咱们怎么过圣诞的吗？'}"></textarea><button class="primary" title="发送" aria-label="发送">${icon('send',21)}</button></form>
  <small>${online?'聊天记录仅在本页。部分偏好和经历会按本人 QQ 的自动记忆设置保存。':'对话仅留在当前页面，清空聊天不会删除相册。'}</small></div></div>`
  main.querySelector('form').onsubmit=e=>{e.preventDefault();const t=main.querySelector('textarea');if(!t.value.trim()||waiting)return;const s=t.value.trim();t.value='';ask(s);t.focus()}
  main.querySelector('textarea').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit()}}
@@ -115,7 +115,7 @@ async function ask(question,picked){
  const history=lines.slice(-4)
  lines.push(turn);waiting=true;log()
  const q=question.trim().replace(/[。？！?!～~]/g,'')
- let match=picked?{id:picked.id,text:voiceLine(picked)}:recallLife(rows,question,focus)
+ let match=picked?{id:picked.id,text:voiceLine(picked)}:recallLife(rows,question,focus,myName)
  const known=/^(?:你好|嗨|在吗|在不在|鸭仔你好|你好鸭仔|鸭仔|早安|晚安|nie)$/i.test(q)
  if(known)turn.reply=q==='晚安'?'晚安，'+myName+'。明天再聊呀，Nie～':'我在呀，'+myName+'。今天过得怎么样？'
  else if(!online&&/^(我是谁|你知道我是谁吗|你认识我吗|你记得我是谁吗)$/.test(q))turn.reply='这本相册是给蛤蟆子的呀。你是我从小一起长大的好朋友。'
@@ -133,7 +133,7 @@ async function ask(question,picked){
  }else if(!match){
    const candidates=findLife(rows,question,true)
    if(candidates[0]&&q.length>1)match={id:candidates[0].id,text:voiceLine(candidates[0])}
-   else turn.reply='这句话我在离线相册里还没找到。可以试试地点、人名，或点下面的故事。打开 Mac 本机版还可以自由聊天。'
+   else turn.reply='这句话我在离线相册里还没找到。可以试试地点、人名，或挑一段回忆。打开 Mac 本机版还可以自由聊天。'
  }
  if(call!==serial)return
  focus=match?.id||''
@@ -189,14 +189,14 @@ document.addEventListener('click',e=>{
  switch(d.do){
   case 'close':return modal.close()
   case 'refresh':spin=(spin+3)%Math.max(scenes.length,1);$('#featured').innerHTML=featured();break
-  case 'random':if(scenes.length)details(selectRandom().id);else toast('还没有可见的相册故事，先来聊聊吧。');break
-  case 'randomChat':if(scenes.length)ask('讲一件以前的事吧。',selectRandom());else toast('还没有可见的相册故事。');break
+  case 'random':if(scenes.length)details(selectRandom().id);else toast('还没有可见的回忆，先来聊聊吧。');break
+  case 'randomChat':if(scenes.length)ask('讲一件以前的事吧。',selectRandom());else toast('还没有可见的回忆。');break
   case 'search':go('book');$('#query').focus();break
   case 'reset':topic='全部';query='';show=0;library();break
   case 'more':show+=12;results();break
   case 'empty':popup('<div class="inside"><h2>清空这次对话？</h2><p>回忆相册和收藏都会保留。</p><button class="primary" data-do="confirm">清空本页聊天</button></div>');break
   case 'confirm':serial++;lines.length=0;focus='';waiting=false;modal.close();log();break
-  case 'privacy':popup(`<div class="inside privacy">${head(0)}<h2>鸭仔小屋 v4.2</h2><p>${online?'本机版与本人 QQ 共享自动记忆，开启备份会将加密相册同步到 Cloudflare。启用云端接管后，备用服务可检索精简副本。单条经历可授权群聊回忆，群内回复所有成员可见。':'离线版不连接网络。这个文件含有私人相册全文，请妥善保存，别把它发到公开网站。'}</p><p>相册有 ${stats.total} 条确认记录。${stats.real} 条亲历和 ${stats.canon} 条定稿故事合并同一事件后，共有 ${stats.scenes} 段。插画用于标记场景，并非留存的原始照片。</p><p>当前页面不保存聊天记录。收藏在此浏览器中仅保存条目编号。</p><button class="soft" data-filter="收藏" data-do="pins">我的收藏 · ${favorites.size}</button></div>`);break
+  case 'privacy':popup(`<div class="inside privacy">${head(0)}<h2>鸭仔小屋 v4.6.3</h2><p>${online?'本机版与本人 QQ 共享自动记忆，开启备份会将加密相册同步到 Cloudflare。单条经历可授权群聊回忆，群内回复所有成员可见。':'离线版不连接网络。这个文件含有私人相册全文，请妥善保存，别把它发到公开网站。'}</p><p>相册有 ${stats.total} 条确认记录。把同一件事的片段合在一起，共有 ${stats.scenes} 段回忆。插画用于标记场景，并非留存的原始照片。</p><p>当前页面不保存聊天记录。收藏在此浏览器中仅保存条目编号。</p><button class="soft" data-filter="收藏" data-do="pins">我的收藏 · ${favorites.size}</button></div>`);break
  }
 })
 modal.addEventListener('click',e=>{if(e.target===modal&&e.clientX<modal.getBoundingClientRect().left||e.target===modal&&e.clientX>modal.getBoundingClientRect().right)modal.close()})

@@ -2,6 +2,19 @@
 
 A local-first group assistant prototype for Node.js 24. TypeScript runs directly in Node. No dependency installation, external accounts or credentials required for the demo.
 
+## v4.6.3 · 鸭仔自己的回忆
+
+在原来已配对、相册已解锁且开启加密备份的 Mac 上运行下面一行。已有 `~/Downloads/Yazi-Album-79.jsonl` 就可以直接升级。也能识别新版私人文档 `Yazi-4.0.html`，两种文件都支持放在 `~/Yazi`。只接收与本次核对过的 79 条原文、编号、关联和口吻完全匹配的版本，不把文件名、条数或预览结果当作已导入的证据。
+
+```bash
+cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-memories.sh
+```
+
+1. 脚本先查文件和当前身份。预检通过后会短暂停止 QQ，核对已有记录并合并。若发现原文冲突或缺项，会拒绝覆盖。导入途中报错也会尝试重新启动本机直连。没有开启云端 QQ 入口。
+2. 确认「D1 与 R2 · 两份均已解密核验并恢复演练 · 79/79 条」和「QQ 本机直连 · 已逐条核对并加载 79/79 条长期记忆」。第二行来自 QQ 后台当前读取的完整内容。若后台仍在加载，稍后执行 `bash scripts/mac-qq.sh --confirm-memories` 重查。升级命令可重复执行。
+3. 完整私人文档包含 79 条，合并同一事件的片段后有 30 段经历。导入时还会在 `~/Yazi` 生成仅当前用户可读的 `鸭仔的常驻回忆-编号.md`，收录 `keep.txt` 选中的常驻部分，默认 18 条。它和完整离线网页均为独立明文副本，修改或删除记忆后须另行保管或清理。请勿公开。
+4. 在本人私聊问「你有记忆了吗？」「翻翻旧相册」「你记得我们圣诞节做什么了吗？」「当时还有谁？」。鸭仔会用自己的口吻回答，只串起明确关联、允许当前窗口读取的片段。来源与分类保留在档案中，群聊不会因此得到未分享的私密经历。
+
 ## v4.6.2 · QQ 固定由 Mac 收发
 
 在已配对的 Mac 终端运行。若曾在 QQ 平台改为 Webhook，先到[机器人管理后台](https://q.qq.com/#/apps?tab=1)核对鸭仔的事件接收方式，停用回调，恢复原来的长连接。一直使用直连则无需配置回调。
@@ -105,7 +118,7 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --circle-on && ba
 - 完整私有相册随记忆快照在本机压缩并加密，进入 D1、R2 和离线恢复包。兼容旧的无相册快照。新机恢复后先锁定相册，直到原本人私聊和群成员再次核对关联。不会恢复分享授权、登录凭据或临时对话。旧版程序无法读取含相册的新快照，恢复前请先更新程序。
 - 用 `bash scripts/mac-qq.sh --life-web` 打开本机小屋。网页与本人 QQ 私聊读写同一人物的记忆并共用近期相册追问。可查询「我的自动记忆」和「查群聊回忆 大阪」。单条经历的「群聊回忆权限」允许已核对群友在群聊和关联私聊中唤起这段内容。群里的所有人均能看到已发送的回复。默认关闭，收回后等待同步成功，无法撤回已发消息。独立 HTML 仍是离线快照，原生 iPhone 测试工程尚未接入。
 
-以下为分版本说明。QQ 连接、相册分层和状态检查以 v4.6.2 为准。
+以下为分版本说明。QQ 连接、相册分层和状态检查以 v4.6.3 和 v4.6.2 为准。
 
 ## v4.0 · 鸭仔小屋与私人相册
 
@@ -189,7 +202,7 @@ cd ~/Yazi-Core && git pull --ff-only && bash scripts/mac-qq.sh --stop && bash sc
 cd ~/Yazi-Core && bash scripts/mac-qq.sh --stop && git pull --ff-only && bash scripts/mac-qq.sh --online && bash scripts/mac-qq.sh --status
 ```
 
-检查「鸭仔 v4.6.2」「QQ 已连接」。想免 @ 追问，还需要「群成员模式已开启」和普通群消息权限。
+检查「鸭仔 v4.6.3」「QQ 已连接」。想免 @ 追问，还需要「群成员模式已开启」和普通群消息权限。
 
 #### v3.6 · 合并共同经历
 

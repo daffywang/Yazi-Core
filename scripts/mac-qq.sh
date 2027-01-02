@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 action=${1:-}
 usage() {
-  echo '用法：bash scripts/mac-qq.sh [--dm|--both|--online|--status|--why|--stop|--invite-dm|--invite-group|--revoke 编号|--gpt-group 群编号|--gpt-on 私聊编号 24小时次数|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--cloud-album [相册]|--cloud-local|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-install [档案]|--life-replace [档案]|--life-remove|--cast-install [路径]|--cast-off|--group-test|--group-friends 猫昵称 蛙昵称|--group-confirm 猫核对号 蛙核对号|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget]'
+  echo '用法：bash scripts/mac-qq.sh [--dm|--both|--online|--status|--why|--stop|--invite-dm|--invite-group|--revoke 编号|--gpt-group 群编号|--gpt-on 私聊编号 24小时次数|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--check-album|--confirm-memories|--cloud-album [相册]|--cloud-local|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-install [档案]|--life-replace [档案]|--life-remove|--cast-install [路径]|--cast-off|--group-test|--group-friends 猫昵称 蛙昵称|--group-confirm 猫核对号 蛙核对号|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget]'
   exit 2
 }
 case "$action" in
@@ -15,7 +15,7 @@ case "$action" in
   --group-friends|--group-confirm) [[ $# -eq 3 ]] || usage ;;
   --gpt-on) [[ $# -eq 3 && "${2:-}" =~ ^[1-9][0-9]*$ && "${3:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
   --revoke|--gpt-group) [[ $# -eq 2 && "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;
-  ''|--cloud-local|--dm|--both|--online|--status|--why|--stop|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-off|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
+  ''|--check-album|--confirm-memories|--cloud-memories|--cloud-local|--dm|--both|--online|--status|--why|--stop|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--invite-dm|--invite-group|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-off|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--relink|--forget) [[ $# -le 1 ]] || usage ;;
   *) usage ;;
 esac
 cd "$(dirname "$0")/.."
@@ -44,7 +44,7 @@ if [[ "$action" == --stop ]]; then
 fi
 if loaded; then
   case "$action" in
-    --online) ;;
+    --online|--check-album|--confirm-memories) ;;
     --cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--life-install|--life-replace|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-install|--cast-off|--group-friends|--group-confirm|--status|--why|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup) ;;
     *) echo '鸭仔后台已运行。请先用 bash scripts/mac-qq.sh --stop 停止。'; exit 1 ;;
   esac
@@ -111,7 +111,7 @@ case "$action" in
     fi
     exec node src/qq-online.ts "$@" ;;
   --group-test) exec node src/group-check.ts ;;
-  --cloud-album|--cloud-local|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--life-install|--life-replace|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-install|--cast-off|--group-friends|--group-confirm|--status|--why|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--forget) exec node src/qq-online.ts "$@" ;;
+  --check-album|--confirm-memories|--cloud-memories|--cloud-album|--cloud-local|--cloud-on|--cloud-sync|--cloud-verify|--cloud-drill|--cloud-export|--cloud-check-file|--cloud-restore-file|--cloud-key|--cloud-off|--cloud-import|--cloud-pull|--cloud-restore|--cloud-erase|--life-install|--life-replace|--mac-on|--mac-off|--circle-on|--friend-web|--life-web|--life-remove|--cast-install|--cast-off|--group-friends|--group-confirm|--status|--why|--invite-dm|--invite-group|--revoke|--gpt-group|--gpt-on|--gpt-auto|--gpt-manual|--gpt-off|--search-on|--search-off|--unlimited|--limited|--vision-on|--vision-off|--draw-on|--draw-off|--draw-test|--group-friends-clear|--group-social|--group-smart|--group-at|--gpt-ungroup|--forget) exec node src/qq-online.ts "$@" ;;
 esac
 if ! command -v ollama >/dev/null; then
   echo '请安装并打开 Ollama，完成首次设置，再重新启动脚本。'

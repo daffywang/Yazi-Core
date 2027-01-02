@@ -2,7 +2,7 @@ import {ownChoice} from './choices.ts'
 import {reflection} from './reflections.ts'
 import {duplicate} from './episode-index.ts'
 import {personalBook,sharedScenes} from './lifetime-store.ts'
-import {recallLife} from './lifetime.ts'
+import {asksAboutMemory,recallLife} from './lifetime.ts'
 import {continuation,mergeEpisode,noSave} from './episode-merge.ts'
 import {characterFollowUp,characterAnswer} from './story-followup.ts'
 import { reminisce } from './memory-voice.ts'
@@ -140,7 +140,7 @@ export class Friend{
       const valid=()=>personalBook(this.db,id,sender)?.key===book.key
       return {kind:'recall',valid,run:()=>'云端相册有 '+book.offlineTotal+' 条，现在只能翻到本机常驻的 '+book.rows.length+' 条。联网加载完成后可以再问我。'}
     }
-    const match=recallLife(book.rows,text,focus)
+    const match=recallLife(book.rows,text,focus,'蛤蟆子')
     if(!match)return
     const valid=()=>personalBook(this.db,id,sender)?.key===book.key
     return {kind:'recall',run:()=>match.text,valid,sent:()=>{
@@ -475,12 +475,18 @@ export class Friend{
     const sharedRoom=this.group?this.scope[0]:this.links().current()?.room
     if(sharedRoom&&this.verifiedRole()&&!this.profile()?.paused&&(this.group||this.verifiedRole()!=='蛤蟆子')){
       const scenes=sharedScenes(this.db,sharedRoom)
-      const hit=scenes.length?recallLife(scenes,line):undefined
+      const hit=scenes.length?recallLife(scenes,line,'',this.verifiedRole()):undefined
       if(hit)return {...local(hit.text),valid:()=>!!this.verifiedRole()&&!this.profile()?.paused&&
         sharedScenes(this.db,sharedRoom).some(s=>s.id===hit.id&&s.event===scenes.find(r=>r.id===hit.id)?.event)}
     }
     const memory=this.recallBook(line,now)
     if(memory)return memory
+    if(asksAboutMemory(line)){
+      if(this.profile()?.paused)return local('你让我暂停自动记忆了，我先不翻以前的事。')
+      const role=this.verifiedRole()
+      if(role)return local('记得呀，'+role+'！你想聊咱们哪次的事？')
+      return local('我能记住一些聊过的事。你想问哪件呀？')
+    }
     const linkedDM=!this.group&&link&&!this.profile()?.paused&&!/私聊|秘密|保密|单独|私下/.test(q)?link:undefined
     const follow=characterFollowUp(line)
     if(follow){

@@ -1,4 +1,5 @@
-import {loadBook} from './lifetime-store.ts'
+import {deskCopy,complete,size} from './personal-album.ts'
+import {loadBook,type Book} from './lifetime-store.ts'
 import {preferences} from './album-preferences.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -88,9 +89,22 @@ async function offline(command:string,cloud:MemoryCloud,keys:Keys,running:boolea
     new Date(result.created).toLocaleString(),'· 自动记忆',result.notes,'条 · 手动记忆',result.manual,'条 · 角色档案',result.contacts,'个')
   if(restore&&!stored)console.log('恢复密钥未写入钥匙串。如需重新连接云备份，请在云端可用后执行 --cloud-import。')
 }
-export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,running:boolean,path?:string){
+export async function cloudCommand(command:string,cloud:MemoryCloud,keys:Keys,running:boolean,path?:string,reviewed?:Book){
   try{
     if(fileAction(command))return await offline(command,cloud,keys,running,path)
+    if(command==='--cloud-memories'){
+      if(running)throw Error('locked')
+      const wire=useKey(keys,cloud)
+      const keep=preferences()
+      if(reviewed&&!complete(reviewed.rows))throw Error('integrity')
+      const info=await cloud.arrange(wire,keep,reviewed)
+      if(info.total!==size)throw Error('integrity')
+      console.log('D1 与 R2 · 两份均已解密核验并恢复演练 · '+size+'/'+size+' 条 · 版本 '+info.rev+' · 本机常驻 '+info.resident+' 条。')
+      const rows=cloud.unlockedAlbum()
+      if(!complete(rows))throw Error('integrity')
+      console.log('本机私人文档 · '+deskCopy(rows,keep))
+      return
+    }
     if(command==='--cloud-album'||command==='--cloud-local'){
       if(running)throw Error('locked')
       const wire=useKey(keys,cloud)

@@ -89,16 +89,16 @@ export const states={
   stale:'尚未收到近期状态，请稍后再查'
 }
 type State=keyof typeof states
-type Details={modelReady?:boolean,album?:'resident'|'full'}
+type Details={modelReady?:boolean,album?:'resident'|'full',albumChecked?:boolean}
 type Health=Details&{state:State,direct:boolean}
 export function report(state:State,details:Details={}){
   atomic(heartbeat,JSON.stringify({state,at:Date.now(),transport:'websocket',...details}))
 }
 export function readHealth(path=heartbeat,now=Date.now()):Health{
   try{
-    const {state,at,transport,modelReady,album}=JSON.parse(readFileSync(path,'utf8'))
+    const {state,at,transport,modelReady,album,albumChecked}=JSON.parse(readFileSync(path,'utf8'))
     if(typeof at==='number'&&now>=at&&now-at<60000&&typeof state==='string'&&Object.hasOwn(states,state))
-      return {state:state as State,direct:transport==='websocket',
+      return {state:state as State,direct:transport==='websocket',...(albumChecked===true?{albumChecked:true}:{}),
         modelReady:typeof modelReady==='boolean'?modelReady:undefined,
         album:album==='resident'||album==='full'?album:undefined}
   }catch{}
